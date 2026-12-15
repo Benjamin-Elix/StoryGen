@@ -5,11 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { PUBLIC_DIR, PROJECTS_DIR, PORT, HOST } from './config.js';
+import { ROOT, PUBLIC_DIR, PROJECTS_DIR, PORT, HOST } from './config.js';
 import { getSettings, saveSettings, publicSettings } from './settings.js';
 import { createProject, getProject, saveProject, listProjects, deleteProject, projectDir, projectPath, summary, slugify, validId, hash } from './store.js';
 import { startJob, getJob, cancelJob, isRunning } from './jobs.js';
-import { runAuto, runScript, runAssets, runRender, runRegenImage, voiceKey, imageKey, mixKey, isCartoon, hasMouth } from './pipeline/build.js';
+import { runAuto, runScript, runAssets, runRender, runRegenImage, voiceKey, projectVoices, imageKey, mixKey, isCartoon, isPoly, hasActors, hasMouth } from './pipeline/build.js';
 import { buildTimeline } from './pipeline/timeline.js';
 import { generateIdeas, claudeEnabled } from './pipeline/script.js';
 import { voicePreview, listEdgeVoices, cleanForSpeech } from './pipeline/tts.js';
@@ -17,6 +17,7 @@ import { gpuHealth, gpuStatus, gpuInstalled, startGpuProcess, stopGpu, soundInst
 import { missingSounds, unplannedScenes, soundOn } from './pipeline/sounds.js';
 import { findFfmpeg, detectEncoders } from './pipeline/ffmpeg.js';
 import { MOOD_LIST } from './pipeline/music.js';
+import { CUES, CUE_LIST } from './pipeline/cues.js';
 import {
   CATEGORIES,
   LENGTHS,
@@ -29,11 +30,13 @@ import {
 } from '../public/shared/categories.js';
 import { THEME_LIST } from '../public/shared/themes.js';
 import { normalizeCast, cleanStage } from '../public/shared/toon/data.js';
+import { isLocalVoice, validVoice } from '../public/shared/voices.js';
+import { normalizeCast3d, cleanStage3d, cleanDialogue } from '../public/shared/poly/data.js';
 import { cleanSound } from '../public/shared/sound.js';
 import { cleanLife } from '../public/shared/toon/life.js';
 
 // Animasjonsstil: bilder med 3D-dybde (standard) eller tegnefilm med snakkende figurer.
-const ANIMATIONS = ['images', 'cartoon'];
+const ANIMATIONS = ['images', 'cartoon', 'lowpoly'];
 
 const app = express();
 app.disable('x-powered-by');
@@ -84,6 +87,7 @@ app.get(
       captionStyles: CAPTION_STYLES,
       themes: THEME_LIST,
       moods: MOOD_LIST,
+      cues: CUE_LIST,
       settings: publicSettings(),
     });
   }),
@@ -168,7 +172,9 @@ app.get(
   '/api/voices/preview',
   wrap(async (req, res) => {
     const voice = String(req.query.voice || '');
-    if (!/^[a-z]{2,3}-[A-Z]{2,4}(-[A-Za-z]+)?-[A-Za-z]+Neural$/.test(voice)) throw httpError(400, 'Ugyldig stemme');
+    if (!validVoice(voice)) throw httpError(400, 'Ugyldig stemme');
+    // De lokale stemmene har ferdige lydprøver, så de kan høres før modellen er lastet ned.
+    if (isLocalVoice(voice)) return res.sendFile(path.join(ROOT, 'public', 'voices', `${voice.slice(2)}.mp3`));
     const rate = Math.max(-50, Math.min(50, Number(req.query.rate || 0)));
     const file = await voicePreview(voice, rate, String(req.query.lang || 'en'));
     res.type('audio/mpeg').sendFile(file);
@@ -187,6 +193,7 @@ app.post(
 // ------------------------------------------------------------------ prosjekter
 
 const STYLE_KEYS = [
+  'pixels',
   'captionStyle',
   'captionPos',
   'themeId',
@@ -197,6 +204,7 @@ const STYLE_KEYS = [
   'watermark',
   'music',
   'musicMood',
+  'musicAuto',
   'musicVolume',
   'sfx',
   'particles',
@@ -221,6 +229,8 @@ function defaultStyle(cat, settings, body = {}) {
     watermark: settings.channelName || '',
     music: body.music !== false,
     musicMood: cat.music,
+    // Musikken følger historien scene for scene (false = én stemning i hele videoen).
+    musicAuto: true,
     musicVolume: 0.6,
     sfx: true,
     // Stemningslyd og lydeffekter laget av lyd-AI-en på skjermkortet (når den er installert).
@@ -233,6 +243,8 @@ function defaultStyle(cat, settings, body = {}) {
     depth: 1,
     grain: 1,
     thumbScene: 0,
+    // 3D-stilen: hvor store pikslene er (sharp | fine | normal | retro)
+    pixels: 'fine',
   };
 }
 
@@ -245,20 +257,24 @@ function staleInfo(p) {
   // Tegnefilm får svak dybde i bakgrunnene og munnbevegelser (leppesynk) for hver scene.
   // Tegnefilm har eget kamera, så dybden følger ikke «Kamerabevegelse» der.
   const cartoon = isCartoon(p);
-  const wantDepth = gpuInstalled() && (p.style?.depth ?? 1) > 0 && (cartoon || (p.style?.motion ?? 1) > 0);
+  const poly = isPoly(p);
+  const voices = projectVoices(p);
+  const wantDepth = !poly && gpuInstalled() && (p.style?.depth ?? 1) > 0 && (cartoon || (p.style?.motion ?? 1) > 0);
   for (const s of scenes) {
     const a = assets[s.id];
-    if (!a?.audio || a.audioHash !== voiceKey(s, p.voice || {}) || a.voice === 'windows') {
+    if (!a?.audio || a.audioHash !== voiceKey(s, p, voices) || a.voice === 'windows') {
       out.voice++;
       out.voiceIds.push(s.id);
     }
-    if (!a?.image || a.imageHash !== imageKey(s, { ...p, assets: { scenes: assets } })) {
+    if (poly) {
+      // 3D-stilen bruker ingen bilder.
+    } else if (!a?.image || a.imageHash !== imageKey(s, { ...p, assets: { scenes: assets } })) {
       out.images++;
       out.imageIds.push(s.id);
     } else if (wantDepth && !(a.depth && a.depthOf === a.image)) {
       out.depth++;
     }
-    if (cartoon && a?.audio && !out.voiceIds.includes(s.id) && !hasMouth(a)) out.mouth++;
+    if (hasActors(p) && a?.audio && !out.voiceIds.includes(s.id) && !hasMouth(a)) out.mouth++;
   }
   // Stemningslyd som ikke er laget ennå (og scener uten lydplan). Som dybdekartene gjør ikke dette videoen
   // «utdatert» – lydene lages neste gang du lager forhåndsvisning eller video.
@@ -307,8 +323,8 @@ app.post(
     const language = VIDEO_LANGUAGE;
     const format = FORMATS.some((f) => f.id === b.format) ? b.format : 'landscape';
     const length = format === 'shorts' ? 'short' : LENGTHS.some((l) => l.id === b.length) ? b.length : 'medium';
-    const voiceOk = VOICES.some((v) => v.id === b.voice && v.lang === language) || /^en-[A-Z]{2}-\w+Neural$/.test(String(b.voice || ''));
-    const voiceId = voiceOk ? b.voice : defaultVoiceFor(cat.id, language);
+    const voiceOk = isLocalVoice(b.voice) || /^en-[A-Z]{2}-\w+Neural$/.test(String(b.voice || ''));
+    const voiceId = voiceOk ? b.voice : settings.defaultVoice || defaultVoiceFor(cat.id, language);
     const p = createProject({
       idea,
       extra: String(b.extra || '').slice(0, 1000),
@@ -319,6 +335,7 @@ app.post(
       voice: { id: voiceId, rate: Number.isFinite(Number(b.rate)) ? Number(b.rate) : cat.rate, pitch: 0 },
       imageProvider: ['auto', 'local', 'pollinations', 'procedural'].includes(b.imageProvider) ? b.imageProvider : 'auto',
       animation: ANIMATIONS.includes(b.animation) ? b.animation : 'images',
+      storytelling: b.storytelling === 'story' ? 'story' : 'host',
       style: defaultStyle(cat, settings, b),
       script: null,
       assets: { scenes: {} },
@@ -352,11 +369,13 @@ app.put(
     const p = mustProject(req.params.id);
     const b = req.body || {};
     if (ANIMATIONS.includes(b.animation)) p.animation = b.animation;
+    if (['host', 'story'].includes(b.storytelling)) p.storytelling = b.storytelling;
     if (b.script && typeof b.script === 'object') {
       const s = b.script;
       const scenes = Array.isArray(s.scenes) ? s.scenes : p.script?.scenes || [];
       // Tegnefilm: figurene (utseende fra faste valg) og regien per scene.
       const cast = Array.isArray(s.cast) ? normalizeCast(s.cast) : p.script?.cast;
+      const cast3d = Array.isArray(s.cast3d) ? normalizeCast3d(s.cast3d) : p.script?.cast3d;
       // Lydplanen per scene: beholdes når den ikke er med i forespørselen (f.eks. planlagt mens appen var åpen).
       const prevSound = new Map((p.script?.scenes || []).filter((x) => x.sound).map((x) => [x.id, x.sound]));
       p.script = {
@@ -366,17 +385,29 @@ app.put(
         tags: Array.isArray(s.tags) ? s.tags.map((t) => String(t).trim().slice(0, 60)).filter(Boolean).slice(0, 30) : p.script?.tags || [],
         thumbnailText: cleanStr(s.thumbnailText ?? p.script?.thumbnailText, 60),
         ...(cast ? { cast } : {}),
+        ...(cast3d ? { cast3d } : {}),
         scenes: scenes
           .map((x) => ({
             id: typeof x.id === 'string' && /^s[0-9a-f]{8}$/.test(x.id) ? x.id : sid(),
             narration: cleanForSpeech(cleanStr(x.narration, 3000)),
             imagePrompt: cleanStr(x.imagePrompt, 800),
             onScreenText: cleanStr(x.onScreenText, 60),
+            ...(Number(x.hold) > 0 ? { hold: Math.min(8, Math.round(Number(x.hold) * 10) / 10) } : {}),
+            ...(CUES[x.music] ? { music: x.music } : {}),
             ...(x.motion ? { motion: cleanStr(x.motion, 20) } : {}),
             ...(typeof x.chapter === 'string' && x.chapter.trim() ? { chapter: x.chapter.trim().slice(0, 80) } : {}),
             ...(() => {
               const st = cleanStage(x.stage, cast || []);
               return st ? { stage: st } : {};
+            })(),
+            ...(() => {
+              const st = cleanStage3d(x.stage3d, cast3d || []);
+              return st ? { stage3d: st } : {};
+            })(),
+            // Fortelling: replikkene. Fortellerteksten er alltid det samme som replikkene til sammen.
+            ...(() => {
+              const d = cleanDialogue(x.dialogue, cast3d || [], cleanForSpeech);
+              return d ? { dialogue: d, narration: d.map((l) => l.text).join(' ') } : {};
             })(),
             ...(() => {
               if (!('sound' in x)) return prevSound.has(x.id) ? { sound: prevSound.get(x.id) } : {};
@@ -400,7 +431,7 @@ app.put(
     }
     if (b.voice && typeof b.voice === 'object') {
       p.voice = {
-        id: /Neural$/.test(String(b.voice.id || '')) ? String(b.voice.id) : p.voice.id,
+        id: validVoice(b.voice.id) ? String(b.voice.id) : p.voice.id,
         rate: Math.max(-50, Math.min(50, Number(b.voice.rate ?? p.voice.rate) || 0)),
         pitch: Math.max(-30, Math.min(30, Number(b.voice.pitch ?? p.voice.pitch) || 0)),
       };

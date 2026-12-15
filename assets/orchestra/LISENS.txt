@@ -1,0 +1,3 @@
+Instrumentopptakene er hentet fra VSCO 2 Community Edition og Versilian Community Sample Library (VCSL)
+av Versilian Studios LLC, begge frigitt som CC0 1.0 (public domain). Fri bruk, også kommersielt.
+https://github.com/sgossner/VSCO-2-CE   https://github.com/sgossner/VCSL

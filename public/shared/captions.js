@@ -70,6 +70,7 @@ export function buildChunks(words, opt) {
       const sceneChange = w.scene !== undefined && prev.scene !== undefined && w.scene !== prev.scene;
       if (
         sceneChange ||
+        (w.who || '') !== (prev.who || '') ||
         nextChars > maxChars ||
         cur.length >= maxWords ||
         gap > maxGap ||
@@ -91,7 +92,7 @@ export function buildChunks(words, opt) {
     if (c.words.length !== 1) continue;
     const pLast = p.words[p.words.length - 1];
     if (SENTENCE_END.test(pLast.text)) continue;
-    if (c.words[0].scene !== pLast.scene) continue;
+    if (c.words[0].scene !== pLast.scene || (c.words[0].who || '') !== (pLast.who || '')) continue;
     const total = p.words.reduce((a, w) => a + w.text.length + 1, 0) + c.words[0].text.length;
     if (total <= maxChars + 6 && c.start - p.end < maxGap) {
       p.words.push(c.words[0]);

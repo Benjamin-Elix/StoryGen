@@ -100,7 +100,7 @@ export function mount(root, { navigate }) {
       null,
       li(b('📝 Manus'), ' – endre teksten i hver scene, endre bildebeskrivelsen og lag et nytt bilde med ', b('«🎨 Nytt bilde»'), ', eller legg til og slett scener.'),
       li(b('🎨 Stil'), ' – fargetema, undertekster, animasjon, tittel i starten og «Abonner»-avslutning.'),
-      li(b('🎙️ Stemme og musikk'), ' – bytt stemme og tempo, og juster musikk og lydeffekter.'),
+      li(b('🎙️ Stemme og musikk'), ' – bytt hovedstemme (▶ for å høre, ☆ for å bruke den i alle nye videoer) og tempo, og juster musikk og lydeffekter.'),
       li(b('▶️ YouTube'), ' – tittel, beskrivelse, tagger og miniatyrbilde, med kopier-knapper.'),
     ),
     h(
@@ -160,6 +160,14 @@ export function mount(root, { navigate }) {
         ' med lokal GPU lages det også et dybdekart for hvert bilde. Når kameraet beveger seg, glir forgrunn og bakgrunn hver for seg, så bildene får dybde som et ekte kameraopptak. Styrken justeres under «🎨 Stil» → «Dybde (3D-effekt)» (0 = av). Eldre prosjekter får effekten når du trykker «🔄 Oppdater forhåndsvisning».',
       ),
       li(
+        b('3D-verden (low-poly):'),
+        ' velg «3D-verden (low-poly)» under «Animasjonsstil». Hele videoen animeres i 3D, uten bilder: en figur forteller, og tingene det snakkes om dukker opp på riktig ord. På hver scene i «📝 Manus» velger du sted, tid på døgnet, humør og handling, og opptil tre ting med «På ordet» (når det skjer) og «Hva skjer» (eksploderer, deles i to, snurrer, fryser til is …). Står feltene på «Auto», velger StoryGen ut fra teksten. Figuren, kostymet og stemmen bytter du under «🎨 Stil» → «🦊 Figurer».',
+      ),
+      li(
+        b('Historie med flere stemmer:'),
+        ' velg «🎭 Historie der figurene snakker sammen» under «Animasjonsstil». Figurene snakker med hverandre med hver sin stemme, og fortelleren fyller bare inn. I «📝 Manus» ser du hver replikk og kan bytte hvem som sier den, hva de sier og hvordan de ser ut. En vanlig scene gjør du om med «🎭 Gjør om til replikker». Velg handlingen «Slåss» med to figurer for en duell, og bestem trekkene og vinneren under.',
+      ),
+      li(
         b('Tegnefilm med snakkende figur:'),
         ' velg «✏️ Tegnefilm med snakkende figur» under «Animasjonsstil» på «✨ Ny video» (eller under «🎨 Stil» i et prosjekt). Da får videoen tegnede figurer som forteller, gestikulerer, går og slåss foran enkle tegnede bakgrunner – i 24 bilder i sekundet, med munnen i takt med stemmen. Figurene endrer du under «🎨 Stil» → «🧑‍🎨 Figurer», og hvem som er med i hver scene, humøret, hva de gjør og hvilken ting som står der (bål, bord, trone, stein, kasser, talerstol), velger du på hver scene i «📝 Manus». I slåsskamper angriper de på tur, med treff, blokkeringer og tegneserieord som «POW!». Figurene reagerer også på ordene i fortellingen: et utropstegn på «suddenly», damp ut av ørene på «furious», og et hopp på «jumped». Ved bordet slår de i bordplaten på utrop, ved bålet varmer de hendene, og på tronen sitter de. Bakgrunnen lever også: skyskygger, fugler, regn, snø, røyk, trafikk og lyn i samme tegnestil – en bil kjører forbi akkurat når bilen høres. Hva som er med, velges automatisk, men kan endres under «🌤️ Liv i bakgrunnen» på hver scene. Med lokal GPU får bakgrunnen også svak 3D-dybde.',
       ),
@@ -191,7 +199,7 @@ export function mount(root, { navigate }) {
       faq('Det står «Dette er bare en enkel mal-tekst»', p('Tekst-AI-en svarte ikke da manuset ble laget. Vent et minutt og trykk «✍️ Skriv manus på nytt».')),
       faq(
         'Én scene har en annen stemme',
-        p('Microsoft-stemmen svarte ikke, så Windows-stemmen ble brukt som reserve. Trykk «🔄 Oppdater forhåndsvisning» litt senere – da lages bare de scenene på nytt.'),
+        p('Den valgte stemmen svarte ikke, så en reservestemme ble brukt. Trykk «🔄 Oppdater forhåndsvisning» litt senere – da lages bare de scenene på nytt.'),
       ),
       faq('Et bilde passer ikke', p('Gå til fanen «📝 Manus», endre gjerne bildebeskrivelsen, og trykk «🎨 Nytt bilde» på scenen. Trykk så «🎬 Lag video på nytt».')),
       faq(

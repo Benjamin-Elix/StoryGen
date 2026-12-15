@@ -4,9 +4,11 @@ import { chaptersText, descriptionWithChapters } from '/shared/chapters.js';
 import { h, clear, toast, fmtDuration, fmtDate, fmtBytes, copyText, autosize, randomSceneId, wordCount, confirmBox, store } from '../ui.js';
 import { GET, POST, PUT, DEL, fileUrl, downloadUrl } from '../api.js';
 import { Player } from '../player.js';
-import { voicePicker, captionPicker, seg, slider, checkbox, select, stopPreview } from '../components.js';
+import { initFixedVoice, voicePicker, captionPicker, seg, slider, checkbox, select, stopPreview } from '../components.js';
 import { startTour, tourSeen } from '../tour.js';
 import { castEditor, stagePicker, castOf } from '../toon-ui.js';
+import { castVoices } from '/shared/voices.js';
+import { castEditor3d, dialogueEditor, stagePicker3d, cast3dOf, resolved3d, thingCanvas } from '../poly-ui.js';
 import { soundEditor, lifeEditor } from '../sound-ui.js';
 import { deriveLife, sceneLife } from '/shared/toon/life.js';
 
@@ -37,6 +39,7 @@ const TABS = [
 ];
 
 export async function mount(root, { params, meta, navigate }) {
+  initFixedVoice(meta.settings?.defaultVoice);
   const id = params[0];
   let first;
   try {
@@ -74,6 +77,13 @@ export async function mount(root, { params, meta, navigate }) {
   const portrait = () => S.project.format === 'shorts';
   // Tegnefilm-modus: figurer som snakker foran tegnede bakgrunner.
   const isToon = () => S.project.animation === 'cartoon';
+  // 3D (low-poly): hele scenen bygges og animeres i 3D, uten bilder.
+  const isPoly = () => S.project.animation === 'lowpoly';
+  let stages3d = null;
+  const stage3dOf = (sid) => {
+    if (!stages3d || Date.now() - stages3d.at > 250) stages3d = { at: Date.now(), list: resolved3d(S.project) };
+    return stages3d.list[(S.project.script?.scenes || []).findIndex((x) => x.id === sid)] || null;
+  };
   const sig = () => (S.project.script?.scenes || []).map((s) => s.id).join(',');
 
   if (isRunning()) S.watchJobId = S.job.id;
@@ -101,6 +111,7 @@ export async function mount(root, { params, meta, navigate }) {
       if (part === 'voice') body.voice = p.voice;
       if (part === 'imageProvider') body.imageProvider = p.imageProvider;
       if (part === 'animation') body.animation = p.animation || 'images';
+      if (part === 'storytelling') body.storytelling = p.storytelling || 'host';
       if (part === 'idea') {
         body.idea = p.idea;
         body.extra = p.extra || '';
@@ -178,6 +189,7 @@ export async function mount(root, { params, meta, navigate }) {
     p.voice = S.project.voice;
     p.imageProvider = S.project.imageProvider;
     p.animation = S.project.animation;
+    p.storytelling = S.project.storytelling;
     p.idea = S.project.idea;
     p.extra = S.project.extra;
     const scriptReplaced = p.script !== S.project.script || soundsMerged;
@@ -331,7 +343,7 @@ export async function mount(root, { params, meta, navigate }) {
           { class: 'badges' },
           h('span', { class: 'badge c', style: { background: c.color } }, `${c.emoji} ${c.name}`),
           h('span', { class: 'badge' }, p.format === 'shorts' ? '📱 Shorts 9:16' : '🖥️ YouTube 16:9'),
-          p.animation === 'cartoon' ? h('span', { class: 'badge' }, '✏️ Tegnefilm') : null,
+          p.animation === 'cartoon' ? h('span', { class: 'badge' }, '✏️ Tegnefilm') : p.animation === 'lowpoly' ? h('span', { class: 'badge' }, '🧊 3D') : null,
           L ? h('span', { class: 'badge' }, `${L.label} (${L.hint.replace(/\s*\(.*\)/, '')})`) : null,
           p.timeline ? h('span', { class: 'badge' }, `⏱ ${fmtDuration(p.timeline.duration)}`) : null,
           h('span', { class: `badge st-${p.status}` }, STATUS_LABEL[p.status] || p.status),
@@ -529,7 +541,7 @@ export async function mount(root, { params, meta, navigate }) {
         h(
           'div',
           { class: 'notice info' },
-          h('div', { class: 'grow' }, h('b', null, 'Manuset er klart! '), 'Les gjennom og endre det du vil. Lag så en forhåndsvisning med stemme og bilder – eller gå rett på ferdig video.'),
+          h('div', { class: 'grow' }, h('b', null, 'Manuset er klart! '), 'Les gjennom og endre det du vil. Lag så en forhåndsvisning – eller gå rett på ferdig video.'),
           h('button', { class: 'btn sm', onClick: runAssets }, '🔄 Lag forhåndsvisning'),
           h('button', { class: 'btn sm primary', onClick: runRender }, '🎬 Lag video'),
         ),
@@ -898,7 +910,32 @@ export async function mount(root, { params, meta, navigate }) {
     );
 
     // Tegnefilm: hvem som er med, humør og handling (tomt = automatisk).
-    const stageRow = toon
+    const poly = isPoly();
+    const stageRow = poly
+      ? stagePicker3d({
+          scene,
+          cast: cast3dOf(S.project.script, S.project.categoryId),
+          auto: () => stage3dOf(sid),
+          narration: () => get()?.narration || '',
+          onHold: (v) => {
+            const s = get();
+            if (!s) return;
+            if (v) s.hold = v;
+            else delete s.hold;
+            markDirty('script');
+          },
+          onChange: (v) => {
+            const s = get();
+            if (!s) return;
+            if (v) s.stage3d = v;
+            else delete s.stage3d;
+            stages3d = null;
+            markDirty('script');
+            previewCartoon();
+            refresh();
+          },
+        }).el
+      : toon
       ? stagePicker({
           cast: castOf(S.project.script, S.project.categoryId),
           stage: scene.stage || null,
@@ -912,6 +949,18 @@ export async function mount(root, { params, meta, navigate }) {
           },
         })
       : null;
+    // Musikken i denne scenen (tomt = appen leser historien og velger).
+    const musicSel = h('label', { class: 'row small muted', style: { gap: '8px' } }, '🎵 Musikk', select(
+      [{ id: '', label: 'Auto – følger historien' }, ...(meta.cues || []).map((c) => ({ id: c.id, label: c.label }))],
+      scene.music || '',
+      (v) => {
+        const s = get();
+        if (!s) return;
+        if (v) s.music = v;
+        else delete s.music;
+        markDirty('script');
+      },
+    ));
     // Stemningslyd: bakgrunnslyd og lydeffekter (bare når lyd-AI-en er installert på maskinen).
     const soundRow = S.caps?.sound
       ? soundEditor({
@@ -949,6 +998,35 @@ export async function mount(root, { params, meta, navigate }) {
             },
           })
         : null;
+    // Fortelling: replikker med hver sin figur i stedet for ett tekstfelt.
+    const dialogBox = h('div');
+    const renderDialog = () => {
+      const s = get() || scene;
+      const on = poly && Boolean(s.dialogue?.length);
+      narr.style.display = on ? 'none' : '';
+      dialogBox.replaceChildren();
+      if (!poly) return;
+      dialogBox.append(
+        dialogueEditor({
+          scene: s,
+          cast: cast3dOf(S.project.script, S.project.categoryId),
+          onChange: (lines, structure) => {
+            const x = get();
+            if (!x) return;
+            if (lines) {
+              x.dialogue = lines;
+              x.narration = lines.map((l) => l.text.trim()).filter(Boolean).join(' ');
+            } else delete x.dialogue;
+            narr.value = x.narration;
+            updWc();
+            tabApi?.updTotals?.();
+            markDirty('script');
+            if (structure) renderDialog();
+          },
+        }).el,
+      );
+    };
+    renderDialog();
     const flags = h('span', { class: 'flag' });
     const regenBtn = h(
       'button',
@@ -959,7 +1037,7 @@ export async function mount(root, { params, meta, navigate }) {
       'div',
       { class: 'tools' },
       h('button', { class: 'btn sm', title: 'Spill av scenen', onClick: () => playScene(sid) }, '▶'),
-      regenBtn,
+      poly ? null : regenBtn,
       h('button', { class: 'btn sm icon', title: 'Flytt opp', disabled: i === 0, onClick: () => moveScene(sid, -1) }, '↑'),
       h('button', { class: 'btn sm icon', title: 'Flytt ned', disabled: i === n - 1, onClick: () => moveScene(sid, 1) }, '↓'),
       h('button', { class: 'btn sm icon', title: 'Ny scene under denne', onClick: () => addScene(sid) }, '＋'),
@@ -972,12 +1050,23 @@ export async function mount(root, { params, meta, navigate }) {
       { class: `scene ${portrait() ? 'portrait-s' : ''}`, dataset: { sid } },
       thumb,
       // Tegnefilm har automatisk kamera (helbilde/nærbilde), så kamerabevegelse velges ikke der.
-      h('div', null, narr, h('div', { class: `sub ${toon ? 'toon' : ''}` }, promptIn, ostIn, toon ? null : mot), stageRow, soundRow, lifeRow?.el, tools),
+      h('div', null, narr, dialogBox, h('div', { class: `sub ${poly ? 'poly' : toon ? 'toon' : ''}` }, poly ? null : promptIn, ostIn, toon || poly ? null : mot), stageRow, musicSel, soundRow, lifeRow?.el, tools),
     );
 
     const refresh = () => {
       const a = S.project.assets?.scenes?.[sid];
       const busy = isRunning() && S.regenScene === sid;
+      if (poly) {
+        // 3D: et lite bilde av tingen som dukker opp i scenen.
+        img.style.display = 'none';
+        prov.style.display = 'none';
+        const st = stage3dOf(sid);
+        const first = st?.show?.[0];
+        ph.style.background = '';
+        ph.replaceChildren(h('div', { class: 'thumb-3d' }, first ? thingCanvas(first.thing, first.custom || null, 72) : '🧊'));
+        flags.textContent = S.stale?.voiceIds?.includes(sid) && a?.audio ? 'Ved oppdatering: 🎙 ny stemme' : '';
+        return;
+      }
       if (a?.image) {
         const src = fileUrl(S.project.id, a.image);
         if (img.getAttribute('src') !== src) img.src = src;
@@ -1011,8 +1100,12 @@ export async function mount(root, { params, meta, navigate }) {
   /** Tegnefilm: vis endrede figurer, regi og liv i bakgrunnen i forhåndsvisningen med en gang. */
   function previewCartoon() {
     const tl = S.project.timeline;
-    if (!tl?.cartoon || !S.project.script) return;
+    if (!(tl?.cartoon || tl?.poly) || !S.project.script) return;
     const byId = new Map(S.project.script.scenes.map((x) => [x.id, x]));
+    if (tl.poly) {
+      player.setCartoon({ cast: cast3dOf(S.project.script, S.project.categoryId), stages: tl.scenes.map((ts) => byId.get(ts.id)?.stage3d || null) });
+      return;
+    }
     player.setCartoon({
       cast: castOf(S.project.script, S.project.categoryId),
       stages: tl.scenes.map((ts) => byId.get(ts.id)?.stage || null),
@@ -1201,20 +1294,24 @@ export async function mount(root, { params, meta, navigate }) {
 
     // Animasjonsstil (bilder med dybde eller tegnefilm) og figurene i tegnefilm-modus.
     const toon = isToon();
+    const poly = isPoly();
     const animSeg = seg(
       [
+        { id: 'lowpoly', label: '🧊 3D-verden (low-poly)' },
         { id: 'images', label: '🖼️ Bilder med 3D-dybde' },
         { id: 'cartoon', label: '✏️ Tegnefilm med snakkende figur' },
       ],
-      toon ? 'cartoon' : 'images',
+      poly ? 'lowpoly' : toon ? 'cartoon' : 'images',
       (v) => {
-        if ((v === 'cartoon') === isToon()) return;
+        if (v === (S.project.animation || 'images')) return;
         S.project.animation = v;
         markDirty('animation');
         renderTab();
         renderHead();
         toast(
-          v === 'cartoon'
+          v === 'lowpoly'
+            ? '3D-verden valgt. Trykk «Oppdater forhåndsvisning». Tips: skriv manuset på nytt, så AI-en velger steder, ting og effekter som passer til historien.'
+            : v === 'cartoon'
             ? 'Tegnefilm valgt. Trykk «Oppdater forhåndsvisning» for å lage tegnede bakgrunner og munnbevegelser. Tips: skriv manuset på nytt for å få figurer og regi laget av AI-en.'
             : 'Bilder med 3D-dybde valgt. Trykk «Oppdater forhåndsvisning» for å lage nye bilder.',
           'ok',
@@ -1230,12 +1327,46 @@ export async function mount(root, { params, meta, navigate }) {
       h(
         'div',
         { class: 'dim small' },
-        toon
+        poly
+          ? 'Alt er ekte 3D og beveger seg: figuren, stedet og tingene det snakkes om. De dukker opp, snurrer, deles eller eksploderer på ordet. Ingen bilder trengs, så skjermkortet får fri. Velg sted, ting og effekter på hver scene i Manus-fanen.'
+          : toon
           ? 'Tegnede figurer snakker og beveger seg (24 bilder i sekundet) foran enkle tegnede bakgrunner. Munnen følger stemmen. Velg hvem som er med og hva de gjør i hver scene i Manus-fanen.'
           : 'Et AI-bilde per scene med rolig kamerabevegelse, partikler og dybdeeffekt.',
       ),
     );
-    const castCard = toon
+    const tellCard = poly
+      ? h(
+          'div',
+          { class: 'card stack' },
+          h('h3', { style: { margin: 0 } }, '🎭 Hvordan historien fortelles'),
+          seg([{ id: 'host', label: '🎙️ Programleder forteller' }, { id: 'story', label: '🎭 Figurene snakker sammen' }], p.storytelling || 'host', (v) => {
+            S.project.storytelling = v;
+            markDirty('storytelling');
+            toast('Lagret. Skriv manuset på nytt for å få det skrevet slik, eller gjør om scenene til replikker selv i Manus-fanen.', 'ok', 7000);
+          }).el,
+          h('div', { class: 'dim small' }, 'Gjelder neste gang manuset skrives. I Manus-fanen kan du når som helst gjøre en scene om til replikker og velge hvem som sier hva.'),
+        )
+      : null;
+    const castCard = poly
+      ? h(
+          'div',
+          { class: 'card stack' },
+          h('h3', { style: { margin: 0 } }, '🦊 Figurer'),
+          h('div', { class: 'dim small' }, 'Kostymet kler figuren ut som det videoen handler om – hodet er alltid figurens eget. I en historie har hver figur sin egen stemme. Utseendet vises i forhåndsvisningen med en gang; nye stemmer leses inn når du trykker «Oppdater forhåndsvisning».'),
+          castEditor3d({
+            cast: cast3dOf(p.script, p.categoryId),
+            voices: () => castVoices(cast3dOf(S.project.script, S.project.categoryId), S.project.voice?.id),
+            onChange: (cast) => {
+              if (!S.project.script) return;
+              S.project.script.cast3d = cast;
+              markDirty('script');
+              previewCartoon();
+            },
+          }).el,
+          h('label', { class: 'field' }, 'Størrelse på pikslene', select([{ id: 'sharp', label: 'Svært små (mest detaljer, tregest)' }, { id: 'fine', label: 'Små' }, { id: 'normal', label: 'Middels' }, { id: 'retro', label: 'Store (som gamle spill)' }], st.pixels || 'fine', (v) => upd('pixels', v))),
+          h('div', { class: 'dim small' }, 'Pikselstørrelsen vises når du trykker «Oppdater forhåndsvisning».'),
+        )
+      : toon
       ? h(
           'div',
           { class: 'card stack' },
@@ -1257,6 +1388,7 @@ export async function mount(root, { params, meta, navigate }) {
       'div',
       { class: 'stack' },
       animCard,
+      tellCard,
       castCard,
       h('div', { class: 'card' }, h('h3', null, '🎨 Fargetema og effekter'), themes),
       h(
@@ -1267,7 +1399,7 @@ export async function mount(root, { params, meta, navigate }) {
         h('div', { class: 'row' }, h('span', { class: 'small muted' }, 'Plassering:'), posSeg.el),
         h('label', { class: 'check' }, accentChk, h('span', null, 'Egen uthevingsfarge'), accentIn),
       ),
-      h(
+      poly ? null : h(
         'div',
         { class: 'card stack' },
         h('h3', { style: { margin: 0 } }, '✨ Effekter'),
@@ -1298,10 +1430,10 @@ export async function mount(root, { params, meta, navigate }) {
       h(
         'div',
         { class: 'card stack' },
-        h('h3', { style: { margin: 0 } }, toon ? '🖼️ Bakgrunner' : '🖼️ Bilder'),
-        h('label', { class: 'field' }, toon ? 'Bildekilde for nye bakgrunner' : 'Bildekilde for nye bilder', imgSel),
-        h('label', { class: 'field' }, 'Bakgrunn i miniatyrbildet', thumbSel),
-        h('div', { class: 'dim small' }, 'Bruk «🎨 Nytt bilde» på en scene i Manus-fanen for å lage et bilde på nytt.'),
+        h('h3', { style: { margin: 0 } }, poly ? '🖼️ Miniatyrbilde' : toon ? '🖼️ Bakgrunner' : '🖼️ Bilder'),
+        poly ? null : h('label', { class: 'field' }, toon ? 'Bildekilde for nye bakgrunner' : 'Bildekilde for nye bilder', imgSel),
+        h('label', { class: 'field' }, poly ? 'Scene i miniatyrbildet' : 'Bakgrunn i miniatyrbildet', thumbSel),
+        poly ? null : h('div', { class: 'dim small' }, 'Bruk «🎨 Nytt bilde» på en scene i Manus-fanen for å lage et bilde på nytt.'),
       ),
     );
     return { el };
@@ -1314,6 +1446,7 @@ export async function mount(root, { params, meta, navigate }) {
     const vp = voicePicker({
       lang: p.language,
       value: p.voice?.id,
+      star: true,
       getRate: () => p.voice?.rate || 0,
       onChange: (v) => {
         S.project.voice.id = v;
@@ -1322,10 +1455,11 @@ export async function mount(root, { params, meta, navigate }) {
     });
     const sign = (v, unit) => `${v > 0 ? '+' : ''}${v} ${unit}`;
     const moodSel = select(
-      meta.moods.map((m) => ({ id: m.id, label: m.label })),
-      st.musicMood || getCategory(p.categoryId).music,
+      [{ id: 'auto', label: '🎬 Følger historien (anbefalt)' }, ...meta.moods.map((m) => ({ id: m.id, label: `Hele videoen: ${m.label}` }))],
+      st.musicAuto === false ? st.musicMood || getCategory(p.categoryId).music : 'auto',
       (v) => {
-        st.musicMood = v;
+        st.musicAuto = v === 'auto';
+        if (v !== 'auto') st.musicMood = v;
         markDirty('style');
       },
     );
@@ -1335,8 +1469,8 @@ export async function mount(root, { params, meta, navigate }) {
       h(
         'div',
         { class: 'card stack' },
-        h('h3', { style: { margin: 0 } }, '🎙️ Stemme'),
-        h('div', { class: 'small muted' }, 'Engelske stemmer. «Flere stemmer» har også britiske, australske, indiske og andre aksenter.'),
+        h('h3', { style: { margin: 0 } }, p.storytelling === 'story' ? '🎙️ Fortellerstemmen' : '🎙️ Hovedstemmen'),
+        h('div', { class: 'small muted' }, 'De naturlige stemmene kjører gratis på din egen PC (modellen på ca. 350 MB lastes ned første gang). Trykk ▶ for å høre, og ☆ for å bruke stemmen i alle nye videoer. Stemmene til de andre figurene velger du i Stil-fanen.'),
         vp.el,
         slider({
           label: 'Tempo',
@@ -1388,7 +1522,7 @@ export async function mount(root, { params, meta, navigate }) {
           st.sfx = v;
           markDirty('style');
         }),
-        h('div', { class: 'dim small' }, 'Musikken komponeres av appen for hver video, så den er fri for opphavsrett. Musikken dempes automatisk når stemmen snakker.'),
+        h('div', { class: 'dim small' }, 'Musikken skrives på nytt for hver video og spilles med ekte innspilte instrumenter. Den følger historien: spenning før det smeller, slag som treffer hendelsene, stillhet og sorg etterpå. Opptakene er frigitt (CC0), så musikken er trygg på YouTube. Vil du styre en scene selv, velger du musikk på scenen i Manus.'),
       ),
       h(
         'div',

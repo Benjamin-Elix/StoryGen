@@ -20,6 +20,12 @@ if not exist node_modules (
   )
 )
 
+rem Nye pakker etter en oppdatering (stemmene trenger onnxruntime).
+if not exist node_modules\onnxruntime-node (
+  echo Henter nye pakker til de naturlige stemmene ...
+  call npm install --no-audit --no-fund
+)
+
 echo Starter StoryGen Studio – nettleseren åpnes av seg selv.
 echo Lukk dette vinduet eller trykk Ctrl+C for å stoppe.
 node server\index.js --open

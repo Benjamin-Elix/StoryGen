@@ -1,6 +1,6 @@
 // Røyktest: lager en hel video fra idé til MP4 uten nettleser.
 // Bruk:  node scripts/smoke-test.js [--idea "..."] [--category what-if] [--format shorts|landscape]
-//        [--length short|medium] [--images auto|local|pollinations|procedural] [--animation images|cartoon] [--delete]
+//        [--length short|medium] [--images auto|local|pollinations|procedural] [--animation images|cartoon|lowpoly] [--delete]
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createProject, getProject, deleteProject, projectDir } from '../server/store.js';
@@ -27,7 +27,7 @@ const p = createProject({
   length: arg('length', 'short'),
   voice: { id: defaultVoiceFor(cat.id, language), rate: cat.rate, pitch: 0 },
   imageProvider: arg('images', 'auto'),
-  animation: arg('animation', 'images') === 'cartoon' ? 'cartoon' : 'images',
+  animation: ['cartoon', 'lowpoly'].includes(arg('animation', 'images')) ? arg('animation') : 'images',
   style: {
     captionStyle: arg('captions', 'pop'),
     captionPos: 'auto',

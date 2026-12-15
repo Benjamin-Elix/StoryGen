@@ -1,7 +1,8 @@
 // Gjenbrukbare skjemadeler: stemmevelger, tekststil-velger, segmenterte valg, glidere.
 import { VOICES, CAPTION_STYLES } from '/shared/categories.js';
 import { h, clear, toast } from './ui.js';
-import { GET } from './api.js';
+import { GET, PUT } from './api.js';
+import { LOCAL_VOICES, isLocalVoice } from '/shared/voices.js';
 
 const voiceCache = new Map();
 function extraVoices(lang) {
@@ -36,19 +37,42 @@ export function stopPreview() {
   }
 }
 
+let fixed = null;
+/** Den faste hovedstemmen fra innstillingene ('' = kategorien velger). */
+export const fixedVoice = (v) => (v !== undefined ? (fixed = v || '') : fixed || '');
+/** Henter valget fra innstillingene første gang siden åpnes. */
+export const initFixedVoice = (v) => fixed ?? fixedVoice(v || '');
+
 /** Stemmevelger med «hør»-knapp. */
-export function voicePicker({ lang, value, getRate = () => 0, onChange }) {
+/**
+ * auto: teksten for «velg automatisk» (valget blir ''), med `autoValue()` som sier hvilken stemme det er nå.
+ * star: vis knappen «Bruk alltid denne».
+ */
+export function voicePicker({ lang, value, getRate = () => 0, onChange, auto = null, autoValue = () => '', star = false }) {
   const sel = h('select', { 'aria-label': 'Stemme' });
   let extra = [];
   const fill = () => {
     clear(sel);
     const curated = VOICES.filter((v) => v.lang === lang);
-    sel.append(h('optgroup', { label: 'Anbefalte stemmer' }, curated.map((v) => h('option', { value: v.id }, v.label))));
+    if (auto) sel.append(h('option', { value: '' }, auto));
+    if (lang === 'en') {
+      const group = (label, tag) => h('optgroup', { label }, LOCAL_VOICES.filter((v) => v.tag === tag).map((v) => h('option', { value: v.id }, v.label)));
+      sel.append(group('🌟 Naturlige stemmer – fortellere', 'narrator'), group('🎭 Naturlige stemmer – figurer', 'character'));
+    }
+    sel.append(h('optgroup', { label: lang === 'en' ? '🌐 Nettstemmer (Microsoft)' : 'Anbefalte stemmer' }, curated.map((v) => h('option', { value: v.id }, v.label))));
     const others = extra.filter((v) => !curated.some((c) => c.id === v.id));
     if (others.length) sel.append(h('optgroup', { label: `Flere stemmer (${others.length})` }, others.map((v) => h('option', { value: v.id }, prettyVoice(v)))));
     if (value && ![...sel.options].some((o) => o.value === value)) sel.append(h('option', { value }, value));
-    sel.value = value;
+    sel.value = value || '';
+    showStar();
   };
+  const starBtn = star ? h('button', { class: 'btn icon', type: 'button' }, '☆') : null;
+  function showStar() {
+    if (!starBtn) return;
+    const on = fixedVoice() === sel.value;
+    starBtn.textContent = on ? '★' : '☆';
+    starBtn.title = on ? 'Dette er den faste stemmen din. Trykk for å la kategorien velge igjen.' : 'Bruk alltid denne stemmen i nye videoer';
+  }
   const load = () => {
     const l = lang;
     extraVoices(l).then((list) => {
@@ -61,9 +85,21 @@ export function voicePicker({ lang, value, getRate = () => 0, onChange }) {
   load();
   sel.addEventListener('change', () => {
     value = sel.value;
+    showStar();
     onChange?.(value);
   });
 
+  starBtn?.addEventListener('click', async () => {
+    const v = fixedVoice() === sel.value ? '' : sel.value;
+    try {
+      await PUT('/api/settings', { defaultVoice: v });
+      fixedVoice(v);
+      showStar();
+      toast(v ? 'Lagret. Denne stemmen brukes i alle nye videoer.' : 'Fast stemme er slått av – kategorien foreslår stemme igjen.', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
   const btn = h('button', { class: 'btn icon', type: 'button', title: 'Hør stemmen' }, '▶');
   btn.addEventListener('click', () => {
     if (previewAudio && previewAudio._btn === btn && !previewAudio.paused) {
@@ -73,7 +109,7 @@ export function voicePicker({ lang, value, getRate = () => 0, onChange }) {
     stopPreview();
     btn.disabled = true;
     btn.textContent = '…';
-    const a = new Audio(`/api/voices/preview?voice=${encodeURIComponent(sel.value)}&rate=${Math.round(getRate() || 0)}&lang=${encodeURIComponent(lang)}`);
+    const a = new Audio(`/api/voices/preview?voice=${encodeURIComponent(sel.value || autoValue())}&rate=${Math.round(getRate() || 0)}&lang=${encodeURIComponent(lang)}`);
     a._btn = btn;
     previewAudio = a;
     a.addEventListener('playing', () => {
@@ -88,13 +124,13 @@ export function voicePicker({ lang, value, getRate = () => 0, onChange }) {
     a.addEventListener('pause', reset);
     a.addEventListener('error', () => {
       reset();
-      toast('Kunne ikke hente stemmeprøven (stemmene krever internett).', 'err');
+      toast(isLocalVoice(sel.value || autoValue()) ? 'Kunne ikke spille stemmeprøven.' : 'Kunne ikke hente stemmeprøven (nettstemmene krever internett).', 'err');
     });
     a.play().catch(() => {});
   });
 
   return {
-    el: h('div', { class: 'voice-row' }, sel, btn),
+    el: h('div', { class: 'voice-row' }, sel, btn, starBtn),
     setLang(newLang, newValue) {
       lang = newLang;
       value = newValue;

@@ -5,6 +5,10 @@ import path from 'node:path';
 import { getProject, saveProject, projectDir, hash, slugify } from '../store.js';
 import { getSettings } from '../settings.js';
 import { generateScript, claudeEnabled, planSounds } from './script.js';
+import { room, ensureKokoro, kokoroInstalled, speak, writeMonoWav, KOKORO_SR } from './kokoro.js';
+import { castVoices, isLocalVoice, edgeTwin, localVoice } from '../../public/shared/voices.js';
+import { normalizeCast3d, defaultCast3d } from '../../public/shared/poly/data.js';
+import { decodeAudio } from './ffmpeg.js';
 import { synthEdge, synthSapi, alignWords, estimateWords } from './tts.js';
 import { resolveImageProvider, generateImage, ensureGpuServer, depthMap, gpuInstalled, gpuHealth, soundInstalled, ensureSoundModel, generateSound } from './images.js';
 import { soundOn, soundRequests, soundFile, soundLayout, unplannedScenes, AMBIENCE_NEGATIVE, EFFECT_NEGATIVE, SOUND_STEPS } from './sounds.js';
@@ -18,9 +22,16 @@ import { descriptionWithChapters } from '../../public/shared/chapters.js';
 import { hashString } from '../../public/shared/rng.js';
 import { TOON_BG_STYLE, TOON_BG_NEGATIVE } from '../../public/shared/toon/data.js';
 import { lipSync, mouthKey } from './lipsync.js';
+import { polySfx } from '../../public/shared/poly/stage.js';
 
 /** Tegnefilm-modus: figurer som snakker foran enkle tegnede bakgrunner (i stedet for bilder med 3D-dybde). */
 export const isCartoon = (p) => p?.animation === 'cartoon';
+
+/** 3D-modus (low-poly): alt bygges og animeres i 3D, så det trengs verken bilder eller dybdekart. */
+export const isPoly = (p) => p?.animation === 'lowpoly';
+
+/** Figurer som snakker (munnen følger stemmen). */
+export const hasActors = (p) => isCartoon(p) || isPoly(p);
 
 const fileOk = (f) => {
   try {
@@ -93,7 +104,7 @@ function cleanupFiles(id) {
 
 // Nøkkel for et halvferdig manus (lange videoer): byttes idé, kategori eller lengde, starter manuset på nytt.
 export function draftKey(p) {
-  return hash(p.idea, p.extra || '', p.categoryId, p.length, p.format, p.language, 'draft1', ...(isCartoon(p) ? ['toon'] : []));
+  return hash(p.idea, p.extra || '', p.categoryId, p.length, p.format, p.language, 'draft1', ...(isCartoon(p) ? ['toon'] : isPoly(p) ? (p.storytelling === 'story' ? ['poly', 'story'] : ['poly']) : []));
 }
 
 export async function stepScript(id, ctx, { fresh = false } = {}) {
@@ -102,7 +113,7 @@ export async function stepScript(id, ctx, { fresh = false } = {}) {
   const key = draftKey(p);
   const draft = !fresh && p.scriptDraft?.key === key ? p.scriptDraft : null;
   const script = await generateScript(
-    { idea: p.idea, categoryId: p.categoryId, language: p.language, format: p.format, length: p.length, extra: p.extra, animation: p.animation },
+    { idea: p.idea, categoryId: p.categoryId, language: p.language, format: p.format, length: p.length, extra: p.extra, animation: p.animation, storytelling: p.storytelling },
     getSettings(),
     ctx,
     {
@@ -130,18 +141,43 @@ export async function stepScript(id, ctx, { fresh = false } = {}) {
 /** «1 scene» / «3 scener» */
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-export function voiceKey(scene, voice) {
-  return hash(scene.narration, voice.id, voice.rate || 0, voice.pitch || 0, 'v2');
+/** Er scenen delt i replikker som sies av ulike stemmer? (bare 3D-stilen) */
+const spokenLines = (scene, p) => (isPoly(p) && Array.isArray(scene.dialogue) && scene.dialogue.length ? scene.dialogue : null);
+
+/** Stemmen til hver figur i prosjektet. */
+export function projectVoices(p) {
+  const cast = normalizeCast3d(p.script?.cast3d);
+  return castVoices(cast.length ? cast : defaultCast3d(p.categoryId), p.voice?.id);
 }
+
+/** Humøret i scenen når det er oppgitt (3D og tegnefilm). Brukes til fremføringen av fortellerstemmen. */
+const sceneMood = (s) => s.stage3d?.mood || s.stage?.mood || 'neutral';
+// Rommet figurene snakker i. Fortelleren står alltid nær og nesten tørt.
+const ROOMS = { castle: [0.6, 0.16], rome: [0.5, 0.14], lab: [0.35, 0.12], room: [0.25, 0.12], graveyard: [0.3, 0.1], lighthouse: [0.35, 0.12], underwater: [0.5, 0.2], space: [0.5, 0.14], city: [0.25, 0.1] };
+
+export function voiceKey(scene, p, voices = projectVoices(p)) {
+  const v = p.voice || {};
+  const lines = spokenLines(scene, p);
+  if (!lines) return hash(scene.narration, v.id, v.rate || 0, v.pitch || 0, sceneMood(scene), scene.stage3d?.place || '', 'v3');
+  return hash(lines.map((l) => [l.who, l.text, l.mood || '', l.who === 'narrator' ? v.id : voices[l.who] || v.id]), v.rate || 0, v.pitch || 0, sceneMood(scene), scene.stage3d?.place || '', 'd2');
+}
+
+// Pause mellom replikker (sekunder): kort når noen svarer, litt lengre når fortelleren tar over.
+/** Følelsen en replikk leses med: sin egen, ellers scenens (fortelleren bruker den dempet, se NARRATE). */
+const NARRATE = { angry: 'determined', rage: 'determined', scared: 'thinking', smug: 'neutral', surprised: 'excited', happy: 'happy', excited: 'excited', sad: 'sad', thinking: 'thinking', determined: 'determined' };
+const delivery = (l, s) => (l.who && l.who !== 'narrator' ? l.mood || sceneMood(s) : (l.mood && l.mood !== 'neutral' ? l.mood : NARRATE[sceneMood(s)]) || 'neutral');
+const lineGap = (a, b) => (a.who === b.who ? 0.16 : a.who === 'narrator' || b.who === 'narrator' ? 0.34 : 0.2);
 
 export async function stepVoice(id, ctx) {
   const p = load(id);
   if (!p.script?.scenes?.length) throw new Error('Lag manus først');
   const dir = projectDir(id);
+  fs.mkdirSync(path.join(dir, 'audio'), { recursive: true });
   const voice = p.voice;
+  const voices = projectVoices(p);
   const todo = p.script.scenes.filter((s) => {
     const a = p.assets.scenes[s.id];
-    return !(a && a.audioHash === voiceKey(s, voice) && a.voice !== 'windows' && fileOk(path.join(dir, a.audio)));
+    return !(a && a.audioHash === voiceKey(s, p, voices) && a.voice !== 'windows' && fileOk(path.join(dir, a.audio)));
   });
   const total = todo.length;
   const all = p.script.scenes.length;
@@ -150,6 +186,22 @@ export async function stepVoice(id, ctx) {
     'Lager stemme …',
     !total ? 'Alt er klart fra før' : total === all ? count(total, 'scene', 'scener') : `${total} av ${all} scener må lages på nytt`,
   );
+  if (!total) return void ctx.progress(1);
+
+  // De naturlige stemmene kjører på PC-en. Går ikke det (f.eks. uten nett første gang), brukes nettstemmen som ligner mest.
+  const wanted = new Set(todo.flatMap((s) => (spokenLines(s, p) || [{ who: 'narrator' }]).map((l) => (l.who === 'narrator' ? voice.id : voices[l.who] || voice.id))));
+  let localOk = false;
+  if ([...wanted].some(isLocalVoice)) {
+    try {
+      await ensureKokoro(ctx);
+      localOk = true;
+    } catch (e) {
+      if (e?.cancelled) throw e;
+      ctx.log(`De naturlige stemmene kunne ikke hentes: ${e.message} Bruker nettstemmer som ligner.`);
+    }
+    ctx.progress(0, 'Lager stemme …', count(total, 'scene', 'scener'));
+  } else localOk = kokoroInstalled();
+
   let done = 0;
   const results = {};
   const fellBack = [];
@@ -166,16 +218,80 @@ export async function stepVoice(id, ctx) {
       for (const sid of ids) q.assets.scenes[sid] = { ...(q.assets.scenes[sid] || {}), ...results[sid] };
     });
   };
-  const edge = async (s, key) => {
-    const rel = `audio/${s.id}-${key.slice(0, 8)}.mp3`;
-    const file = path.join(dir, rel);
-    const { audio, boundaries } = await synthEdge(
-      { text: s.narration, voice: voice.id, rate: voice.rate || 0, pitch: voice.pitch || 0 },
-      { check: ctx.check },
-    );
-    fs.writeFileSync(file, audio);
-    const duration = await audioDuration(file);
-    return { audio: rel, audioHash: key, duration, words: alignWords(s.narration, boundaries, duration), voice: voice.id };
+  const pitchOf = (vid) => (vid === voice.id ? voice.pitch || 0 : 0);
+
+  /** Én nettstemme. Lykkes den ikke, og de lokale stemmene finnes, leses teksten av en av dem. */
+  const edgeLine = async (text, vid, delays) => {
+    const tw = edgeTwin(vid);
+    return synthEdge({ text, voice: tw.id, rate: voice.rate || 0, pitch: tw.pitch + pitchOf(vid) }, { check: ctx.check, ...(delays ? { delays } : {}) });
+  };
+  const localLine = async (text, vid, mood) => {
+    const r = await speak({ text, voice: vid, mood, rate: voice.rate || 0, pitch: pitchOf(vid), check: ctx.check });
+    return { pcm: r.pcm, words: r.words, duration: r.duration };
+  };
+  let warned = false;
+  /** Leser én replikk som rå lyd (24 kHz) med tid per ord. */
+  const line = async (text, vid, tmp, mood) => {
+    if (isLocalVoice(vid) && localOk) {
+      try {
+        return await localLine(text, vid, mood);
+      } catch (e) {
+        if (e?.cancelled) throw e;
+        if (!warned) ctx.log(`Lokal stemme feilet (${e.message}) – bruker nettstemme.`);
+        warned = true;
+      }
+    }
+    const { audio, boundaries } = await edgeLine(text, vid);
+    fs.writeFileSync(tmp, audio);
+    try {
+      const pcm = await decodeAudio(tmp, KOKORO_SR, 1);
+      const duration = pcm.length / KOKORO_SR;
+      return { pcm, duration, words: alignWords(text, boundaries, duration) };
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  };
+
+  /** Hele scenen: én fortellertekst, eller alle replikkene etter hverandre. */
+  const scene = async (s, key) => {
+    const lines = spokenLines(s, p);
+    const base = `audio/${s.id}-${key.slice(0, 8)}`;
+    if (!lines && !(isLocalVoice(voice.id) && localOk)) {
+      const { audio, boundaries } = await edgeLine(s.narration, voice.id);
+      const rel = `${base}.mp3`;
+      fs.writeFileSync(path.join(dir, rel), audio);
+      const duration = await audioDuration(path.join(dir, rel));
+      return { audio: rel, audioHash: key, duration, words: alignWords(s.narration, boundaries, duration), voice: voice.id };
+    }
+    const list = lines || [{ who: null, text: s.narration }];
+    const parts = [];
+    const words = [];
+    let n = 0;
+    for (const [i, l] of list.entries()) {
+      ctx.check();
+      if (i) {
+        const gap = new Float32Array(Math.round(KOKORO_SR * lineGap(list[i - 1], l)));
+        parts.push(gap);
+        n += gap.length;
+      }
+      const vid = !l.who || l.who === 'narrator' ? voice.id : voices[l.who] || voice.id;
+      const r = await line(l.text, vid, path.join(dir, `${base}-${i}.tmp.mp3`), delivery(l, s));
+      const [size, wet] = l.who && l.who !== 'narrator' ? ROOMS[s.stage3d?.place] || [0.12, 0.08] : [0.06, 0.045];
+      r.pcm = room(r.pcm, size, wet).subarray(0, r.pcm.length + (i < list.length - 1 ? 0 : 99999));
+      const at = n / KOKORO_SR;
+      for (const w of r.words) words.push({ ...w, start: w.start + at, end: w.end + at, ...(l.who ? { who: l.who } : {}), ...(l.mood ? { mood: l.mood } : {}) });
+      parts.push(r.pcm);
+      n += r.pcm.length;
+    }
+    const pcm = new Float32Array(n);
+    let at = 0;
+    for (const x of parts) {
+      pcm.set(x, at);
+      at += x.length;
+    }
+    const rel = `${base}.wav`;
+    writeMonoWav(path.join(dir, rel), pcm);
+    return { audio: rel, audioHash: key, duration: n / KOKORO_SR, words, voice: voice.id };
   };
   let failed = null;
   const worker = async () => {
@@ -183,9 +299,9 @@ export async function stepVoice(id, ctx) {
       try {
         ctx.check();
         const s = todo.shift();
-        const key = voiceKey(s, voice);
+        const key = voiceKey(s, p, voices);
         try {
-          results[s.id] = await edge(s, key);
+          results[s.id] = await scene(s, key);
         } catch (e) {
           if (e?.cancelled) throw e;
           ctx.log(`Scene ${sceneNo(s)}: ${e.message} – bruker Windows-stemme midlertidig.`);
@@ -194,7 +310,10 @@ export async function stepVoice(id, ctx) {
           await synthSapi({ text: s.narration, outFile: file, lang: p.language, rate: voice.rate || 0 });
           const duration = await audioDuration(file);
           const words = estimateWords(s.narration.split(/\s+/).filter(Boolean), duration);
-          // Egen hash: reservelyd regnes som utdatert, så Edge-stemmen prøves igjen ved neste oppdatering.
+          // Replikker: hvem som sier hvert ord, så riktig figur snakker.
+          const who = (spokenLines(s, p) || []).flatMap((l) => l.text.split(/\s+/).filter(Boolean).map(() => l));
+          if (who.length === words.length) words.forEach((w, i) => Object.assign(w, { who: who[i].who }, who[i].mood ? { mood: who[i].mood } : {}));
+          // Egen hash: reservelyd regnes som utdatert, så den riktige stemmen prøves igjen ved neste oppdatering.
           results[s.id] = { audio: rel, audioHash: `${key}-reserve`, duration, words, voice: 'windows' };
           fellBack.push({ s, key });
         }
@@ -219,27 +338,24 @@ export async function stepVoice(id, ctx) {
     for (const { s, key } of fellBack) {
       ctx.check();
       try {
-        const r = await edge(s, key);
-        try {
-          fs.unlinkSync(path.join(dir, results[s.id].audio));
-        } catch {
-          /* ignorer */
-        }
+        const r = await scene(s, key);
+        if (r.audio !== results[s.id].audio) fs.rmSync(path.join(dir, results[s.id].audio), { force: true });
         results[s.id] = r;
         fixed++;
       } catch (e) {
         if (e?.cancelled) throw e;
       }
     }
-    if (fixed) ctx.log(`Edge-stemmen lyktes ved nytt forsøk for ${fixed} av ${fellBack.length} scener.`);
+    if (fixed) ctx.log(`Stemmen lyktes ved nytt forsøk for ${fixed} av ${fellBack.length} scener.`);
     if (fixed < fellBack.length) {
-      ctx.log(`${count(fellBack.length - fixed, 'scene', 'scener')} har reservestemme. Trykk «Oppdater forhåndsvisning» senere for å prøve Edge-stemmen igjen.`);
+      ctx.log(`${count(fellBack.length - fixed, 'scene', 'scener')} har reservestemme. Trykk «Oppdater forhåndsvisning» senere for å prøve den riktige stemmen igjen.`);
     }
   }
   patchProject(id, (q) => {
     for (const [sid, r] of Object.entries(results)) q.assets.scenes[sid] = { ...(q.assets.scenes[sid] || {}), ...r };
   });
-  if (Object.keys(results).length) ctx.log(`Stemme ferdig for ${count(Object.keys(results).length, 'scene', 'scener')} (${voice.id}).`);
+  const names = [...wanted].map((v) => localVoice(v)?.label.split(' – ')[0] || v);
+  if (Object.keys(results).length) ctx.log(`Stemme ferdig for ${count(Object.keys(results).length, 'scene', 'scener')} (${names.join(', ')}).`);
   ctx.progress(1);
 }
 
@@ -261,6 +377,7 @@ export function imagePrompt(scene, project) {
 
 export async function stepImages(id, ctx, { only } = {}) {
   const p = load(id);
+  if (isPoly(p)) return;
   if (!p.script?.scenes?.length) throw new Error('Lag manus først');
   const dir = projectDir(id);
   const settings = getSettings();
@@ -326,6 +443,7 @@ export function hasDepth(a, dir) {
  */
 export async function stepDepth(id, ctx) {
   const p = load(id);
+  if (isPoly(p)) return;
   // Tegnefilm får også (svak) dybde i bakgrunnene. Er effekten slått av, trengs ingen dybdekart.
   if ((p.style?.depth ?? 1) <= 0) return;
   const dir = projectDir(id);
@@ -386,7 +504,7 @@ export function hasMouth(a) {
  */
 export async function stepMouth(id, ctx) {
   const p = load(id);
-  if (!isCartoon(p)) return;
+  if (!hasActors(p)) return;
   const dir = projectDir(id);
   const todo = (p.script?.scenes || []).filter((s) => {
     const a = p.assets.scenes[s.id];
@@ -563,11 +681,15 @@ export function mixKey(timeline, project, layout = soundLayout(timeline, project
     timeline.scenes.map((s) => [s.audioStart, s.start, project.assets.scenes[s.id]?.audioHash]),
     Boolean(timeline.intro),
     st.music !== false,
-    st.musicMood,
+    st.musicAuto !== false ? 'auto' : st.musicMood,
+    timeline.scenes.map((s) => s.music || ''),
+    timeline.poly || timeline.cartoon ? timeline.scenes.map((s) => [s.stage3d, s.stage?.mood, s.stage?.action]) : 0,
     st.musicVolume,
     st.sfx !== false,
-    'm2',
+    'm3',
   ];
+  // 3D: lydene følger det som skjer i scenene (regien).
+  if (timeline.poly && st.sfx !== false) parts.push(polySfx(timeline), 'fx3d1');
   // Stemningslyd: hvilke lyder som spilles når, og hvor høyt. (Uten lyd er nøkkelen den samme som før.)
   if (layout.beds.length || layout.effects.length) {
     parts.push(
@@ -599,7 +721,7 @@ export async function stepMix(id, ctx) {
           beds: layout.beds.map((b) => ({ ...b, file: path.join(dir, b.file) })),
           effects: layout.effects.map((e) => ({ ...e, file: path.join(dir, e.file) })),
         },
-        style: { ...p.style, musicMood: p.style?.musicMood || cat.music },
+        style: { ...p.style, musicMood: p.style?.musicMood || cat.music, musicAuto: p.style?.musicAuto !== false },
         wavFile: wav,
         outFile: path.join(dir, rel),
         seed: hashString(p.id),
@@ -728,12 +850,13 @@ function stepWeights(p, { script = false, render = true } = {}) {
   const n = scenes.length || sceneEstimate(L);
   const secs = p.timeline?.duration || L.words / 2.4 + 10;
   const missingAudio = scenes.length ? scenes.filter((s) => !assets[s.id]?.audio).length : n;
-  const missingImg = scenes.length ? scenes.filter((s) => !assets[s.id]?.image).length : n;
+  const missingImg = isPoly(p) ? 0 : scenes.length ? scenes.filter((s) => !assets[s.id]?.image).length : n;
   const src = p.imageProvider && p.imageProvider !== 'auto' ? p.imageProvider : settings.imageProvider;
   const perImage = src === 'pollinations' ? 47 : src === 'procedural' ? 0.3 : settings.sharpImages === false ? 3.5 : 6;
   const cartoon = isCartoon(p);
-  const missingDepth = (p.style?.depth ?? 1) <= 0 ? 0 : scenes.length ? scenes.filter((s) => !assets[s.id]?.depth || assets[s.id].depthOf !== assets[s.id].image).length : n;
-  const missingMouth = !cartoon ? 0 : scenes.length ? scenes.filter((s) => !hasMouth(assets[s.id])).length : n;
+  const poly = isPoly(p);
+  const missingDepth = poly || (p.style?.depth ?? 1) <= 0 ? 0 : scenes.length ? scenes.filter((s) => !assets[s.id]?.depth || assets[s.id].depthOf !== assets[s.id].image).length : n;
+  const missingMouth = !hasActors(p) ? 0 : scenes.length ? scenes.filter((s) => !hasMouth(assets[s.id])).length : n;
   // Lyder som mangler (scener uten lydplan regnes som nesten én ny lyd hver).
   const wantSound = soundOn(p) && soundInstalled();
   const missingSound = !wantSound
@@ -753,7 +876,7 @@ function stepWeights(p, { script = false, render = true } = {}) {
     sounds: missingSound ? 25 + missingSound * 10 : 0.2,
     mix: 3 + secs * 0.03,
     // Tegnefilm rendres i 24 bilder i sekundet med enkle bakgrunner (raskere enn 30 med dybdeeffekt).
-    render: render ? 5 + secs * (cartoon ? 0.2 : 0.28) : 0,
+    render: render ? 5 + secs * (poly ? 0.3 : cartoon ? 0.2 : 0.28) : 0,
   };
   const total = Object.values(w).reduce((a, b) => a + b, 0);
   let acc = 0;

@@ -223,7 +223,7 @@ function addNoiseHit(bus, t, amp, { decay = 0.12, tone = 0, toneDecay = 0.08, hp
 
 // ------------------------------------------------------------------ romklang (Freeverb-variant)
 
-function reverb(input, sr, { room = 0.84, damp = 0.28 } = {}) {
+export function reverb(input, sr, { room = 0.84, damp = 0.28 } = {}) {
   const scale = sr / 44100;
   const combs = [1116, 1188, 1277, 1356, 1422, 1491];
   const aps = [556, 441, 341];

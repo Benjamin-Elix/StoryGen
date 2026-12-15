@@ -14,14 +14,14 @@ Første gang du åpner siden, får du en kort omvisning som viser hvor alt er. D
 
 Du kan også starte fra en terminal med `npm start`.
 
-**Krav:** [Node.js](https://nodejs.org) 20 eller nyere, [ffmpeg](https://ffmpeg.org) i PATH (`winget install Gyan.FFmpeg`) og internett, som brukes til stemmene og den gratis tekst-AI-en.
+**Krav:** [Node.js](https://nodejs.org) 20 eller nyere, [ffmpeg](https://ffmpeg.org) i PATH (`winget install Gyan.FFmpeg`) og internett, som brukes til den gratis tekst-AI-en og til å laste ned stemmene første gang (ca. 350 MB).
 
 ## Slik lages en video
 
 | Steg | Hva skjer | Hvem gjør det |
 |---|---|---|
 | 1. Manus | Hook, scener, bildebeskrivelser, tittel, beskrivelse og tagger | Claude (valgfritt) → gratis AI (Pollinations) → offline-maler |
-| 2. Stemme | Naturlig opplesning med ord-for-ord-tidskoder | Microsoft Edge-stemmer (gratis), med Windows-stemme som reserve |
+| 2. Stemme | Naturlig opplesning med ord-for-ord-tidskoder | Kokoro på din egen PC (gratis, 23 stemmer). Nettstemmene fra Microsoft kan også velges, og er reserve sammen med Windows-stemmen |
 | 3. Bilder | Ett bilde per scene | Lokal GPU (SDXL) → gratis nett-AI → generert kunst |
 | 4. Animasjon | Kamerabevegelse med dybde (3D-effekt), overganger, partikler, filmkorn, fargetema, tittel og avslutning – eller tegnefilm med figurer som snakker (se under) | StoryGen-motoren (samme motor i forhåndsvisning og MP4); dybdekart fra lokal GPU |
 | 5. Musikk | Musikk komponeres for hver video og dempes automatisk under stemmen | StoryGen (fri for opphavsrett og Content ID) |
@@ -78,6 +78,23 @@ Med lokal GPU lager StoryGen også et **dybdekart** for hvert bilde (Depth Anyth
 - Prosjekter fra før effekten fantes, får dybdekart når du trykker **🔄 Oppdater forhåndsvisning**.
 - Uten lokal GPU får videoene vanlig kamerabevegelse.
 
+## 3D-verden (low-poly)
+
+Under **Animasjonsstil** på «✨ Ny video» er **3D-verden (low-poly)** valgt som standard. Hele videoen animeres i 3D, uten bilder og uten skjermkort:
+
+- **Figuren** (rev, bjørn, frosk, robot og flere) forteller, beveger munnen i takt med stemmen og bytter positur hele tiden. Du bytter figur, klær, farge og hodeplagg under **🎨 Stil → 🦊 Figurer**.
+- **Programleder eller historie:** la figuren fortelle alt, eller velg **🎭 Historie der figurene snakker sammen**. Da har hver figur sin egen stemme, og fortelleren fyller bare inn. Replikkene endrer du i **📝 Manus**, og stemmene i **🎨 Stil → Figurer**.
+- **Riktig størrelse:** gi figurene høyde i centimeter og kroppsbygning under **🎨 Stil → Figurer**, så står ekte personer i riktig målestokk ved siden av hverandre.
+- **Kostymer:** figurene kles ut som det videoen handler om (ridder, kraftdrakt, romer, viking, astronaut og flere), men beholder hodet sitt.
+- **Kamper:** velg handlingen **Slåss** med to figurer i scenen. Da får du en koreografert duell med eget kamera, gnister og sakte film. Under **📝 Manus** velger du trekkene, hvem som vinner, og hvor mange sekunder kampen får uten tale. «Stirrer hverandre ned» → «Raske hugg som bommer» → «Ett avgjørende slag» gir en samuraiduell.
+- **Verden påvirker figuren:** bølgen skyller ham med seg, tornadoen løfter ham, ufoen stråler ham opp, og han tar på seg badering, dykkermaske, skjerf eller paraply når det trengs.
+- **Steder:** over 20 verdener, for eksempel japansk øy ved daggry, by, strand, månen, vulkanland, borg og laboratorium, med dag, solnedgang, natt og uvær.
+- **Ting:** rundt 85 ting, for eksempel jordkloden, vulkan, dinosaur, rakett, skip og hjerne. De dukker opp på ordet de hører til, og kan eksplodere, deles i to, snurre, brenne, fryse eller skytes opp.
+- **Filmmusikk:** musikken skrives på nytt for hver video og spilles med ekte innspilte instrumenter. Den følger historien: uro før det smeller, slag som treffer hendelsene, stillhet og sorg etterpå. Klangen følger stedet (Japan, middelalder, antikken, ørken, rommet). Velg musikk for én scene under **📝 Manus**, eller én stemning for hele videoen under **🎙️ Stemme og musikk**.
+- **Stemmer med følelse:** sinne, sorg, frykt og iver endrer melodi, tempo og pauser i stemmen.
+- **Kamera og lyd:** kameraet skifter vinkel for hver del av setningen, og lydene (dunk, smell, sus) kommer akkurat når det skjer.
+- **Redigering:** på hver scene i **📝 Manus** velger du sted, tid, humør, handling og opptil tre ting. «Auto» lar StoryGen velge ut fra teksten.
+
 ## Tegnefilm med snakkende figurer
 
 Under **Animasjonsstil** på «✨ Ny video» kan du velge **✏️ Tegnefilm med snakkende figur** i stedet for **🖼️ Bilder med 3D-dybde**. Da blir videoen en enkel 2D-tegnefilm:
@@ -110,7 +127,7 @@ Lyd-AI-en installeres som siste steg i `install-gpu.bat` (ca. 11 GB, lastes til 
 
 ## Manus: koble til Claude (valgfritt)
 
-Uten oppsett skrives manusene av gratis AI (Pollinations). Den svarer maks én gang per 45 sekunder uten nøkkel, så lager du flere videoer rett etter hverandre, venter StoryGen automatisk på tur – du ser nedtellingen på skjermen. Den gratis AI-en svarer med høyst ca. 550 ord om gangen, så manus til videoer på over ca. 2 minutter skrives i noen få deler (plan først, så avsnitt for avsnitt) – det tar 1–4 minutter. Svarer den ikke i det hele tatt, får du en enkel mal-tekst som du kan skrive på nytt senere.
+Uten oppsett skrives manusene av gratis AI (Pollinations). Den svarer maks én gang per 45 sekunder uten nøkkel, så lager du flere videoer rett etter hverandre, venter StoryGen automatisk på tur – du ser nedtellingen på skjermen. Den gratis AI-en svarer med høyst ca. 550 ord om gangen, så manus til videoer på over ca. 2 minutter skrives i noen få deler (plan først, så avsnitt for avsnitt) – det tar 1–4 minutter. Svarer den ikke i det hele tatt, stopper jobben med en forklaring, så du kan prøve igjen eller bytte manuskilde.
 
 Claude gir bedre manus, og du kobler det til på en av disse måtene:
 
@@ -141,6 +158,7 @@ gpu/                lokal bildegenerator (Python)
 data/projects/      prosjektene dine: manus, lyd, bilder og ferdige videoer
 scripts/            testskript (npm test lager en kort testvideo)
 scripts/dev/        utviklerverktøy: testbilder av tegnefilm-scener, falsk GPU, nettlesertest
+docs/               overlevering per område (lyd, figurer, video) og arbeidsdeling for agenter
 CLAUDE.md           veiledning til Claude når du fortsetter utviklingen i en ny chat
 ```
 
@@ -160,5 +178,6 @@ Hvert prosjekt ligger i `data\projects\<id>\`. Den ferdige videoen heter det sam
 - **Bildemodell:** DreamShaper XL Lightning (CreativeML Open RAIL++-M) og SDXL VAE fp16-fix (MIT).
 - **Dybdemodell:** Depth Anything V2 Small (Apache-2.0).
 - **Lydmodell:** MOSS-SoundEffect v2.0 fra OpenMOSS (Apache-2.0). Koden ligger i `gpu/moss_soundeffect_v2` (se `STORYGEN.md` der for endringene).
-- **Stemmer:** Microsoft Edge Read Aloud.
-- **Musikk og grafikk:** laget av StoryGen selv.
+- **Stemmer:** Kokoro-82M (Apache-2.0), og Microsoft Edge Read Aloud for nettstemmene. Uttalen lages med eSpeak NG (GPL-3.0) gjennom npm-pakken `phonemizer`.
+- **Musikk:** komponert av StoryGen og spilt med opptak fra VSCO 2 Community Edition og VCSL (Versilian Studios, CC0).
+- **Grafikk:** laget av StoryGen selv.

@@ -2,13 +2,17 @@
 import { CATEGORIES, getCategory, LENGTHS, FORMATS, VOICES, VIDEO_LANGUAGE, defaultVoiceFor, getLength, sceneEstimate, scriptCalls } from '/shared/categories.js';
 import { h, clear, toast, store, autosize, fmtDuration } from '../ui.js';
 import { GET, POST } from '../api.js';
-import { voicePicker, captionPicker, seg, checkbox, select, stopPreview } from '../components.js';
+import { isLocalVoice } from '/shared/voices.js';
+import { fixedVoice, initFixedVoice, voicePicker, captionPicker, seg, checkbox, select, stopPreview } from '../components.js';
 import { startTour, tourSeen } from '../tour.js';
 import { defaultCast } from '/shared/toon/data.js';
+import { defaultCast3d } from '/shared/poly/data.js';
 import { characterCanvas } from '../toon-ui.js';
+import { portraitCanvas } from '../poly-ui.js';
 
 // Animasjonsstil: AI-bilder med kamerabevegelse og dybde, eller tegnefilm med figurer som snakker.
 const ANIMATIONS = [
+  { id: 'lowpoly', label: '3D-verden (low-poly)', hint: 'Alt er animert i 3D: figur, steder og ting' },
   { id: 'images', label: 'Bilder med 3D-dybde', hint: 'AI-bilder med rolig kamera og dybde' },
   { id: 'cartoon', label: 'Tegnefilm med snakkende figur', hint: 'Tegnede figurer som snakker og beveger seg' },
 ];
@@ -37,7 +41,8 @@ export async function mount(root, { meta, navigate }) {
     captionStyle: saved.captionStyle || settings.defaultCaptionStyle || 'pop',
     imageProvider: saved.imageProvider || 'auto',
     music: saved.music !== false,
-    animation: saved.animation === 'cartoon' ? 'cartoon' : 'images',
+    storytelling: saved.storytelling === 'story' ? 'story' : 'host',
+    animation: ANIMATIONS.some((a) => a.id === saved.animation) ? saved.animation : 'lowpoly',
   };
   let status = null;
   let busy = false;
@@ -45,10 +50,14 @@ export async function mount(root, { meta, navigate }) {
   const persist = () => store('create', st);
 
   const LANG = VIDEO_LANGUAGE;
-  const englishVoice = (v) => VOICES.some((x) => x.id === v && x.lang === LANG) || /^en-[A-Z]{2}-\w+Neural$/.test(v || '');
+  initFixedVoice(settings.defaultVoice);
+  // Første gang etter at de naturlige stemmene kom: gå over til dem.
+  if (!saved.voices2) st.voiceTouched = false;
+  st.voices2 = true;
+  const englishVoice = (v) => isLocalVoice(v) || VOICES.some((x) => x.id === v && x.lang === LANG) || /^en-[A-Z]{2}-\w+Neural$/.test(v || '');
   const fixVoice = () => {
     if (!st.voiceTouched || !englishVoice(st.voice)) {
-      st.voice = defaultVoiceFor(st.categoryId, LANG);
+      st.voice = fixedVoice() || defaultVoiceFor(st.categoryId, LANG);
       st.voiceLang = LANG;
       st.voiceTouched = false;
     }
@@ -236,12 +245,23 @@ export async function mount(root, { meta, navigate }) {
 
   // ------------------------------------------------------------------ 4. animasjonsstil
   const animWrap = h('div', { class: 'format-cards' });
+  const tellSeg = seg(
+    [{ id: 'host', label: '🎙️ Programleder forteller' }, { id: 'story', label: '🎭 Historie der figurene snakker sammen' }],
+    st.storytelling,
+    (v) => {
+      st.storytelling = v;
+      renderAnims();
+      persist();
+    },
+  );
+  const tellBox = h('div', { class: 'mt-s' }, tellSeg.el);
   const animHint = h('div', { class: 'dim small mt-s', style: { maxWidth: '640px' } });
   function renderAnims() {
     clear(animWrap);
     const host = defaultCast(st.categoryId)[0];
+    const host3d = defaultCast3d(st.categoryId)[0];
     for (const a of ANIMATIONS) {
-      const icon = a.id === 'cartoon' ? characterCanvas(host.look, { w: 46, h: 46, close: true, gesture: 'rest', mood: 'happy', mouth: 'C' }) : h('div', { class: 'ico' }, '🖼️');
+      const icon = a.id === 'lowpoly' ? portraitCanvas(host3d.look3d, { w: 46, h: 46, close: true, yaw: 0.35 }) : a.id === 'cartoon' ? characterCanvas(host.look, { w: 46, h: 46, close: true, gesture: 'rest', mood: 'happy', mouth: 'C' }) : h('div', { class: 'ico' }, '🖼️');
       animWrap.append(
         h(
           'button',
@@ -260,8 +280,13 @@ export async function mount(root, { meta, navigate }) {
         ),
       );
     }
+    tellBox.style.display = st.animation === 'lowpoly' ? '' : 'none';
     animHint.textContent =
-      st.animation === 'cartoon'
+      st.animation === 'lowpoly' && st.storytelling === 'story'
+        ? 'En liten animert film: figurene opplever historien og snakker med hverandre, hver med sin egen stemme som passer til hvem de er. Fortelleren (stemmen du velger under) fyller bare inn. Figurene kles ut som det videoen handler om, og du kan bytte stemmer, kostymer og replikker etterpå.'
+        : st.animation === 'lowpoly'
+        ? `${host3d.name} står i en 3D-verden og forteller. Tingene det snakkes om, dukker opp og snurrer, deles eller eksploderer akkurat på ordet, og kameraet skifter vinkel hele tiden. Ingen bilder trengs, så videoen blir fort ferdig.`
+        : st.animation === 'cartoon'
         ? `Enkle tegnede bakgrunner, og en tegnefilmfigur (${host.name}) som forteller, gestikulerer og beveger munnen i takt med stemmen – i 24 bilder i sekundet. AI-en lager også figurene i historien. Du kan endre figurene og hva de gjør etterpå.`
         : 'Et AI-bilde per scene med rolig kamerabevegelse, partikler og dybdeeffekt (forgrunn og bakgrunn glir hver for seg).';
   }
@@ -271,6 +296,7 @@ export async function mount(root, { meta, navigate }) {
   const voice = voicePicker({
     lang: LANG,
     value: st.voice,
+    star: true,
     getRate: () => st.rate,
     onChange: (v) => {
       st.voice = v;
@@ -341,7 +367,7 @@ export async function mount(root, { meta, navigate }) {
     const scenes = sceneEstimate(L);
     const videoSecs = L.long ? L.minutes * 60 : L.words / 2.5;
     const gpu = status?.gpu?.installed || status?.gpu?.health;
-    const src = st.imageProvider === 'auto' ? (settings.imageProvider && settings.imageProvider !== 'auto' ? settings.imageProvider : gpu ? 'local' : 'pollinations') : st.imageProvider;
+    const src = st.animation === 'lowpoly' ? 'none' : st.imageProvider === 'auto' ? (settings.imageProvider && settings.imageProvider !== 'auto' ? settings.imageProvider : gpu ? 'local' : 'pollinations') : st.imageProvider;
     const perImage = src === 'local' ? 4 : src === 'pollinations' ? (status?.pollinationsKey ? 12 : 47) : 0.2;
     const startup = src === 'local' && !status?.gpu?.health?.ready ? 40 : 0;
     // Manus: ett AI-svar for korte videoer. Lengre manus skrives i flere svar (plan + kapitler/deler);
@@ -363,7 +389,9 @@ export async function mount(root, { meta, navigate }) {
           : ' (Gratis nett-bilder lages ett om gangen – lokal GPU er mye raskere.)'
         : ''
     }`;
-    if (src === 'local') {
+    imgSel.disabled = src === 'none';
+    if (src === 'none') imgHint.textContent = '3D-verdenen bygges av StoryGen selv, så denne stilen trenger ingen bilder.';
+    else if (src === 'local') {
       imgHint.textContent = !gpu
         ? '⚠️ Lokal GPU er ikke installert – kjør install-gpu.bat først.'
         : status?.gpu?.health?.ready
@@ -403,6 +431,7 @@ export async function mount(root, { meta, navigate }) {
         imageProvider: st.imageProvider,
         music: st.music,
         animation: st.animation,
+        storytelling: st.storytelling,
         mode,
       });
       st.idea = '';
@@ -438,7 +467,7 @@ export async function mount(root, { meta, navigate }) {
       h('div', { class: 'len-box' }, lengthSeg.el, h('div', { class: 'len-sub' }, '📚 Lange videoer med kapitler'), longSeg.el, lengthHint),
     ),
   );
-  const secAnim = section(4, 'Animasjonsstil', animWrap, animHint);
+  const secAnim = section(4, 'Animasjonsstil', animWrap, tellBox, animHint);
   const secOptions = section(5, 'Stemme, tekst og bilder', options);
   const ctaWrap = h(
     'div',

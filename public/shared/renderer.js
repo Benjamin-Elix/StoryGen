@@ -9,6 +9,7 @@ import { CAPTION_PRESETS, buildChunks, displayWord, allWords } from './captions.
 import { VIDEO_TEXT } from './categories.js';
 import { prepareDepth, warpDepth } from './depth.js';
 import { ToonStage, cartoonTheme } from './toon/stage.js';
+import { PolyStage, polyTheme } from './poly/stage.js';
 import {
   mulberry32,
   hashString,
@@ -81,7 +82,9 @@ export class VideoRenderer {
     this._sceneCache = 0;
     this._chunkCache = 0;
     // Tegnefilm-modus: figurer som snakker og beveger seg foran en stille bakgrunn.
-    this.toon = timeline.cartoon ? new ToonStage({ width, height, portrait: this.portrait, timeline, createCanvas }) : null;
+    // 3D-modus (low-poly): hele verdenen tegnes og animeres i 3D, uten bilder.
+    const Stage = timeline.poly ? PolyStage : timeline.cartoon ? ToonStage : null;
+    this.toon = Stage ? new Stage({ width, height, portrait: this.portrait, timeline, createCanvas }) : null;
     this.setStyle(style || {});
   }
 
@@ -98,7 +101,7 @@ export class VideoRenderer {
   setStyle(style) {
     this.style = { ...DEFAULT_STYLE, ...(this.tl.style || {}), ...style };
     this.theme = getTheme(this.style.themeId || this.tl.themeId);
-    if (this.toon) this.theme = cartoonTheme(this.theme);
+    if (this.toon) this.theme = this.tl.poly ? polyTheme(this.theme) : cartoonTheme(this.theme);
     this.accent = this.style.accent || this.theme.accent;
     this.texts = VIDEO_TEXT[this.tl.language] || VIDEO_TEXT.en;
     this.transType = this.theme.transition || 'fade';
@@ -947,7 +950,7 @@ export class VideoRenderer {
     const { W, H, u } = this;
     const fam = this.theme.titleFont;
     const fadeOut = clamp((end + 0.4 - t) / 0.4);
-    ctx.fillStyle = `rgba(0,0,0,${(0.5 * fadeOut).toFixed(3)})`;
+    ctx.fillStyle = `rgba(0,0,0,${((this.tl.poly ? 0.25 : 0.5) * fadeOut).toFixed(3)})`;
     ctx.fillRect(0, 0, W, H);
 
     if (!this._titleLayout) {
@@ -1022,6 +1025,9 @@ export class VideoRenderer {
     const L = this._titleLayout;
     const k = clamp((t - 0.05) / 0.4);
     if (k <= 0) return;
+    // 3D: tittelen vises bare i starten, så den ikke dekker det som skjer.
+    const out = this.tl.poly ? 1 - clamp((t - 4.2) / 0.35) : 1;
+    if (out <= 0) return;
     const lh = L.size * 1.1;
     const totalH = lh * L.lines.length;
     const padX = u * 0.04;
@@ -1032,7 +1038,7 @@ export class VideoRenderer {
     const cy = H * 0.1 + boxH / 2;
     const s = 0.85 + 0.15 * easeOutBack(k);
     ctx.save();
-    ctx.globalAlpha = k;
+    ctx.globalAlpha = k * out;
     ctx.translate(W / 2, cy);
     ctx.scale(s, s);
     ctx.fillStyle = 'rgba(0,0,0,0.5)';

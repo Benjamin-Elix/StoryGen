@@ -1,6 +1,8 @@
 node_modules/
 data/
 tmp/
+voices/
+!public/voices/
 gpu/.venv/
 gpu/models/
 gpu/selftest-*.jpg

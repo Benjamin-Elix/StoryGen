@@ -8,6 +8,7 @@ import { getTheme } from '../../public/shared/themes.js';
 import { fontStack } from '../../public/shared/fonts.js';
 import { standalonePose } from '../../public/shared/toon/anim.js';
 import { drawToon } from '../../public/shared/toon/draw.js';
+import { PolyStage } from '../../public/shared/poly/stage.js';
 import { normalizeCast, defaultCast, resolveStages } from '../../public/shared/toon/data.js';
 
 /** Tegnefilm: figuren som snakker i scenen (samme valg som i videoen). */
@@ -90,7 +91,9 @@ export async function renderThumbnail({ projectDir, timeline, script, style, out
   // Velg bilde: valgt scene, ellers scene 1.
   const pick = Math.min(timeline.scenes.length - 1, Math.max(0, style?.thumbScene ?? 0));
   const sc = timeline.scenes[pick];
-  if (sc?.image) {
+  if (timeline.poly) {
+    new PolyStage({ width, height, portrait: height > width, timeline: { ...timeline, poly: { ...timeline.poly, pixels: 'fine' } }, createCanvas }).drawThumb(g, pick);
+  } else if (sc?.image) {
     try {
       const img = await loadImage(path.join(projectDir, sc.image));
       cover(g, img, width, height, sc.crop);
@@ -100,7 +103,7 @@ export async function renderThumbnail({ projectDir, timeline, script, style, out
   }
   // Fargekorrigering + kontrast
   g.globalCompositeOperation = 'soft-light';
-  g.globalAlpha = 0.35;
+  g.globalAlpha = timeline.poly ? 0 : 0.35;
   g.fillStyle = theme.grade?.color || '#334155';
   g.fillRect(0, 0, width, height);
   g.globalCompositeOperation = 'source-over';
@@ -110,18 +113,19 @@ export async function renderThumbnail({ projectDir, timeline, script, style, out
   const text = String(script.thumbnailText || script.title || '').toUpperCase();
   const u = Math.min(width, height);
   const toon = Boolean(timeline.cartoon);
+  const poly = Boolean(timeline.poly);
 
   // Mørk gradient bak teksten
   const grad = portrait ? g.createLinearGradient(0, height, 0, height * 0.35) : g.createLinearGradient(0, 0, width * 0.75, 0);
-  grad.addColorStop(0, 'rgba(0,0,0,0.85)');
-  grad.addColorStop(0.55, 'rgba(0,0,0,0.45)');
+  grad.addColorStop(0, `rgba(0,0,0,${timeline.poly ? 0.6 : 0.85})`);
+  grad.addColorStop(0.55, `rgba(0,0,0,${timeline.poly ? 0.28 : 0.45})`);
   grad.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, width, height);
   // Vignett
   const vg = g.createRadialGradient(width / 2, height / 2, u * 0.3, width / 2, height / 2, Math.hypot(width, height) / 2);
   vg.addColorStop(0, 'rgba(0,0,0,0)');
-  vg.addColorStop(1, 'rgba(0,0,0,0.6)');
+  vg.addColorStop(1, `rgba(0,0,0,${timeline.poly ? 0.25 : 0.6})`);
   g.fillStyle = vg;
   g.fillRect(0, 0, width, height);
   if (toon) {
@@ -134,7 +138,7 @@ export async function renderThumbnail({ projectDir, timeline, script, style, out
   }
 
   const family = 'SG Montserrat Black';
-  const maxW = portrait ? width * 0.86 : width * (toon ? 0.55 : 0.58);
+  const maxW = portrait ? width * 0.86 : width * (poly ? 0.5 : toon ? 0.55 : 0.58);
   const L = fit(g, text, family, u * (portrait ? 0.15 : 0.2), maxW, 3);
   g.font = `${Math.round(L.size)}px ${fontStack(family)}`;
   g.textBaseline = 'middle';

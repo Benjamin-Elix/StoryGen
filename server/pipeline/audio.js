@@ -7,6 +7,10 @@
 import fs from 'node:fs';
 import { decodeAudio, runFfmpeg } from './ffmpeg.js';
 import { generateMusic, sfxWhoosh, sfxImpact } from './music.js';
+import { Sfx3d } from './sfx3d.js';
+import { planCues, paletteFor } from './cues.js';
+import { ScoreStream, orchestraInstalled } from './score.js';
+import { polySfx, polyPlans } from '../../public/shared/poly/stage.js';
 
 export const SR = 44100;
 
@@ -230,6 +234,28 @@ function prepEffect(x, sr) {
 
 const softLimit = (x) => (Math.abs(x) > 0.8 ? Math.sign(x) * (0.8 + 0.2 * Math.tanh((Math.abs(x) - 0.8) / 0.2)) : x);
 
+// Faste stemninger (når brukeren har valgt én for hele videoen) → typen i musikkregien.
+const FIXED = { mystery: 'mystery', epic: 'heroic', tension: 'tension', space: 'wonder', curious: 'mystery', dark: 'dark', upbeat: 'triumph', calm: 'calm', inspire: 'wonder', whimsical: 'playful' };
+
+/** Filmmusikken: skrevet etter historien og spilt med ekte instrumenter. «synth» og reserven er den gamle synthmusikken. */
+async function makeMusic({ timeline, style, seed, ctx }) {
+  const auto = style.musicAuto !== false;
+  if (orchestraInstalled() && (auto || FIXED[style.musicMood])) {
+    try {
+      const plans = timeline.poly ? polyPlans(timeline) : null;
+      const palette = paletteFor({ timeline, plans, title: timeline.title });
+      const score = planCues({ timeline, plans, categoryId: timeline.categoryId, fixed: auto ? null : FIXED[style.musicMood] });
+      ctx?.log(`Komponerer musikk til historien (${score.cues.length} deler: ${[...new Set(score.cues.map((c) => c.type))].join(', ')}) …`);
+      return await ScoreStream.create({ ...score, palette, seed, duration: timeline.duration, check: ctx?.check });
+    } catch (e) {
+      if (e?.cancelled) throw e;
+      ctx?.log(`Orkesteret kunne ikke brukes (${e.message}) – lager enkel musikk i stedet.`);
+    }
+  }
+  ctx?.log(`Komponerer bakgrunnsmusikk (${style.musicMood}) …`);
+  return new MusicStream({ mood: style.musicMood, duration: timeline.duration, seed });
+}
+
 /**
  * Lager hele lydsporet.
  * @param {object} o
@@ -283,11 +309,11 @@ export async function buildMix({ timeline, clips, sounds, style, wavFile, outFil
 
   // 2) Musikk, lydeffekter og ducking – bit for bit, rett til WAV-filen.
   const musicOn = style?.music !== false;
-  if (musicOn) ctx?.log(`Komponerer bakgrunnsmusikk (${style.musicMood}) …`);
-  const music = musicOn ? new MusicStream({ mood: style.musicMood, duration: timeline.duration, seed }) : null;
+  const music = musicOn ? await makeMusic({ timeline, style, seed, ctx }) : null;
   const vol = Math.max(0, Math.min(1.5, style?.musicVolume ?? 0.6));
-  const hi = 0.42 * vol; // uten stemme
-  const lo = 0.13 * vol; // under stemme
+  const real = music instanceof ScoreStream;
+  const hi = (real ? 1.0 : 0.42) * vol; // uten stemme
+  const lo = (real ? 0.36 : 0.13) * vol; // under stemme
   const att = 1 - Math.exp(-1 / (0.03 * SR));
   const rel = 1 - Math.exp(-1 / (0.45 * SR));
   const smooth = 1 - Math.exp(-1 / (0.12 * SR));
@@ -303,8 +329,10 @@ export async function buildMix({ timeline, clips, sounds, style, wavFile, outFil
   let ambDuck = 1;
 
   const sfxOn = style?.sfx !== false;
-  const whoosh = sfxOn ? sfxWhoosh(SR, 0.9) : null;
-  const whooshAt = sfxOn ? timeline.scenes.slice(1).map((s) => Math.round((s.start - 0.45) * SR)) : [];
+  // 3D-stilen har egne lyder i takt med det som skjer, i stedet for et sus ved hvert sceneskifte.
+  const fx3d = sfxOn && timeline.poly ? new Sfx3d(polySfx(timeline), SR) : null;
+  const whoosh = sfxOn && !fx3d ? sfxWhoosh(SR, 0.9) : null;
+  const whooshAt = whoosh ? timeline.scenes.slice(1).map((s) => Math.round((s.start - 0.45) * SR)) : [];
   const impact = sfxOn && timeline.intro ? sfxImpact(SR) : null;
   const impactAt = Math.round(0.25 * SR);
 
@@ -394,6 +422,7 @@ export async function buildMix({ timeline, clips, sounds, style, wavFile, outFil
           R[i - b0] += impact[i - impactAt] * 0.35;
         }
       }
+      if (fx3d) fx3d.add(L, R, b0, n);
       // Myk limiter og 16-bit
       const out = new Int16Array(n * 2);
       for (let i = 0, o = 0; i < n; i++) {

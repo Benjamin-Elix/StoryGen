@@ -1,6 +1,8 @@
 // Kategorier: brukes både av nettsiden (valg, eksempler) og serveren (manus, stemme, stil, musikk).
 // `brief` og `imageStyle` er på engelsk fordi de går rett til AI-modellene.
 
+import { narratorFor } from './voices.js';
+
 export const CATEGORIES = [
   {
     id: 'what-if',
@@ -530,7 +532,8 @@ export const VOICES = [
 
 export function defaultVoiceFor(categoryId, lang) {
   const cat = getCategory(categoryId);
-  if (lang === 'en') return cat.voice;
+  // Engelsk: de naturlige lokale stemmene. (cat.voice er nettstemmen som ble brukt før.)
+  if (lang === 'en') return narratorFor(cat.id);
   const list = VOICES.filter((v) => v.lang === lang);
   return (list.find((v) => v.gender === cat.gender) || list[0] || VOICES[0]).id;
 }

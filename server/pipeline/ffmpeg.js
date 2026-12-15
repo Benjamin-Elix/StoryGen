@@ -146,3 +146,22 @@ export function fileExists(f) {
     return false;
   }
 }
+
+/** Dekoder rett inn i en ferdig Int16Array, så store filer ikke trenger mer minne enn selve lyden. */
+export function decodeInto(file, out, sampleRate = 44100, channels = 2) {
+  const bin = findFfmpeg();
+  return new Promise((resolve, reject) => {
+    const p = spawn(bin, ['-hide_banner', '-nostdin', '-v', 'error', '-i', file, '-f', 's16le', '-ac', String(channels), '-ar', String(sampleRate), 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const to = new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    let at = 0;
+    let err = '';
+    p.stdout.on('data', (d) => {
+      const n = Math.min(d.length, to.length - at);
+      if (n > 0) to.set(n === d.length ? d : d.subarray(0, n), at);
+      at += n;
+    });
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    p.on('error', reject);
+    p.on('close', (code) => (code ? reject(new Error(`Kunne ikke lese lyd (${file}): ${err.slice(-200)}`)) : resolve(at)));
+  });
+}

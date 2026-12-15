@@ -2,6 +2,7 @@
 //   1. Claude (Anthropic API) – beste kvalitet, krever API-nøkkel
 //   2. Pollinations – gratis, uten nøkkel (krever internett)
 //   3. Offline – enkelt demo-manus fra maler (bør redigeres)
+import { CUES } from './cues.js';
 import crypto from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
@@ -9,6 +10,10 @@ import { z } from 'zod';
 import { getCategory, LENGTHS, LANGUAGES, FORMATS, WORDS_PER_LONG_SCENE, FREE_AI_PART_WORDS, scriptSections } from '../../public/shared/categories.js';
 import { cleanForSpeech } from './tts.js';
 import { MOODS, ACTIONS, SETS, LOOK_OPTIONS, normalizeCast, cleanStage, defaultCast } from '../../public/shared/toon/data.js';
+import {
+  COSTUMES, BUILDS, GEAR, costumeFor, cleanDialogue, FIGHT_MOVES, SPECIES, HATS, OUTFITS, COLORS, PLACES, ACTIONS3D, EFFECTS3D, TIMES, THING_IDS, SHAPES, normalizeCast3d, cleanStage3d, defaultCast3d,
+} from '../../public/shared/poly/data.js';
+import { VOICE_STYLES } from '../../public/shared/voices.js';
 import { cleanSound, normWord } from '../../public/shared/sound.js';
 
 // Markerer et svar som ble kuttet fordi AI-en nådde maks lengde (bare de hele delene er med).
@@ -38,6 +43,95 @@ const ScriptSchema = z.object({
 
 const isToon = (opts) => opts?.animation === 'cartoon';
 
+// ---------------------------------------------------------------- 3D (low-poly)
+// I 3D-stilen lager AI-en ingen bildebeskrivelser. I stedet velger den sted, figurer og hvilke ting som
+// dukker opp – på hvilket ord, og hva som skjer med dem. Alt bygges og animeres av 3D-motoren.
+
+const isPoly = (opts) => opts?.animation === 'lowpoly';
+const ids = (o) => Object.keys(o);
+const z3Cast = z.array(z.object({ id: z.string(), name: z.string(), species: z.enum(ids(SPECIES)), outfit: z.enum(ids(OUTFITS)), color: z.enum(ids(COLORS)), hat: z.enum(ids(HATS)), costume: z.enum(ids(COSTUMES)), heightCm: z.number().nullable(), build: z.enum(ids(BUILDS)).nullable(), voiceStyle: z.enum(ids(VOICE_STYLES)) }));
+const z3Custom = z.object({
+  name: z.string(),
+  parts: z.array(z.object({ shape: z.enum(SHAPES), color: z.string(), size: z.array(z.number()), pos: z.array(z.number()), rot: z.array(z.number()), glow: z.boolean() })),
+});
+const z3Stage = z.object({
+  place: z.enum(ids(PLACES)),
+  time: z.enum(ids(TIMES)),
+  cast: z.array(z.string()),
+  mood: z.enum(MOODS),
+  action: z.enum(ids(ACTIONS3D)),
+  wear: z.array(z.enum(ids(GEAR))).nullable(),
+  moves: z.array(z.enum(ids(FIGHT_MOVES))).nullable(),
+  win: z.string().nullable(),
+  show: z.array(z.object({ thing: z.enum([...THING_IDS, 'custom']), word: z.string(), effect: z.enum(ids(EFFECTS3D)), label: z.string(), custom: z3Custom.nullable() })),
+});
+const z3Music = z.enum(Object.keys(CUES)).nullable();
+const z3Scene = z.object({ narration: z.string(), onScreenText: z.string(), music: z3Music, stage: z3Stage });
+// Fortelling: replikker i stedet for én fortellertekst.
+const z3Story = z.object({ lines: z.array(z.object({ who: z.string(), text: z.string(), mood: z.enum(MOODS) })), onScreenText: z.string(), music: z3Music, stage: z3Stage });
+
+/** Fortelling (figurene snakker med hverandre, og en forteller fyller inn) i stedet for programleder. */
+const isStory = (opts) => isPoly(opts) && opts?.storytelling === 'story';
+
+/** Scener med replikker får også `narration` (alt som sies), så resten av løypa kan bruke begge deler. */
+function fillNarration(raw) {
+  for (const s of Array.isArray(raw?.scenes) ? raw.scenes : []) {
+    if (!s || !Array.isArray(s.lines) || s.narration) continue;
+    s.narration = s.lines.map((l) => String(l?.text || '').trim()).filter(Boolean).join(' ');
+  }
+  return raw;
+}
+
+const POLY_INTRO = `VISUAL STYLE: ANIMATED 3D LOW-POLY WORLD
+The video is a lively 3D cartoon, like an old video game. An animal host stands in a small 3D world and talks to the viewer while 3D objects drop in, spin, split open or explode next to them, exactly on the words you choose. There are no still images: everything the viewer sees is the place, the host and the objects you pick. So write narration full of concrete, physical things and events that can be SHOWN ("a wall of wind hits the city", "the ocean keeps moving"), not abstract talk. Use short, punchy sentences.`;
+
+const STORY_INTRO = `VISUAL STYLE: ANIMATED 3D LOW-POLY STORY
+The video is a small animated film in a lively 3D low-poly world, like an old video game. Animal characters (they keep their animal heads, whatever they wear) live through the story on screen and TALK TO EACH OTHER, each with their own voice. An unseen narrator only fills in what the viewer cannot see or hear: time jumps, places, background, a dry comment.
+
+STORY RULES
+- Every scene is written as "lines": [{"who", "text", "mood"}]. "who" is a character id from the cast, or "narrator".
+- The CHARACTERS carry the story: at least 60% of all lines are spoken by characters. The narrator never describes what a character could say or do themselves, and never has more than two sentences in a row.
+- Let them really talk: they answer, interrupt, argue, joke, hesitate, lie and change their minds. Each one has their own way of speaking (a blunt old warrior, a nervous scholar). Short lines, 3–18 words, in everyday spoken language with contractions. No speeches.
+- 2–5 lines per scene, at most 3 different characters in one scene. Stay in the same place for a few scenes when a conversation continues.
+- Show, don't tell: something physical happens in every scene and the characters react to it ("What is THAT?", "Hold on to something!").
+- Alternative-history and "what if" ideas are told as a story from the inside: we meet the people it happens to.
+- Never write quotes as if a real, living person said them.
+- Where other rules say "narration", they mean all the lines of the scene together.`;
+
+const polyCastRules = (n, story = false) => `${story ? `- cast: 2–${n} characters who talk to each other. The FIRST is the main character. Give them clearly different species, colors, costumes and voices. The narrator is NOT in the cast.\n- Every character has a short lowercase id (letters only), a name, and:` : `- cast: 1–${n} characters. The FIRST is the funny, energetic host who narrates the whole video. Add a second one only if the story really needs them.\n- Every character has a short lowercase id (the host is "host"), a name, and:`}
+    species: ${ids(SPECIES).join(' | ')}
+    outfit: ${ids(OUTFITS).join(' | ')}
+    color: ${ids(COLORS).join(' | ')}
+    hat: ${ids(HATS).join(' | ')} (use "none" when the costume has its own headwear)
+    costume: ${ids(COSTUMES).join(' | ')} – IMPORTANT: the characters dress as what the video is about, and keep their own animal head. Far-future war → mech, Rome → roman or toga, Vikings → viking, the Moon → astronaut. Use "none" only for everyday topics.
+    heightCm and build (${ids(BUILDS).join(' | ')}): for a REAL person, give the height and build the sources describe, and an average height for that time and place when it is unknown. The figures are drawn to scale next to each other, so a tall man towers over the others. If someone was unusually tall, short or heavy for their time, SAY it in the script. null for invented characters.
+    voiceStyle: ${ids(VOICE_STYLES).join(' | ')} – how they sound.`;
+
+const polyStageRules = (custom, story = false) => `- music (in EVERY scene): real film music is composed for each part of the video. null = StoryGen reads the scene and chooses. Set it when you want a certain effect: ${Object.entries(CUES).map(([k, [, d]]) => `${k} (${d})`).join(' | ')}. Let the music follow the story: build up before a climax, go quiet right before it, and let it breathe afterwards. Keep the same music over 2–4 scenes in a row unless something happens.
+- stage (in EVERY scene): what the viewer sees.
+  - place: ${ids(PLACES).join(' | ')}. Change place when the story moves; 2–4 different places in a short video.
+  - time: ${ids(TIMES).join(' | ')}
+  - cast: ${story ? 'ids of the characters on screen (1–3): everyone who speaks, and those who listen' : 'character ids in the scene (usually ["host"]). The first one speaks'}.
+  - mood: ${MOODS.join(' | ')}
+  - action: ${ids(ACTIONS3D).join(' | ')} – what the speaker does. Vary it, and react to what happens (explosion → cower, good news → cheer).
+  - wear: null = StoryGen picks gear that fits the place (scarf in the cold, swim ring when a wave comes, helmet in space). Or a list of up to 2: ${ids(GEAR).join(' | ')}.
+${story ? `  - FIGHTS: give a scene the action "fight" with exactly 2 characters in stage.cast, and StoryGen animates a real choreographed duel with its own camera, sparks and slow motion. moves (2–4 of them, in order): slash (swing and parry), smash (leaps and slams the ground, the other dives away), sweep (low spin, the other jumps), duck (ducks under and strikes from behind), lock (weapons locked, face to face), charge (final run, they pass each other – always last), circle (slow tension), stare (nobody moves, close-ups of the eyes – a good opening), feint (two lightning cuts that miss), onestrike (both strike at the same instant and one falls – always last). With ONE character in stage.cast the fight becomes a demonstration: show (the camera follows the weapon from hilt to tip), swallow (a lightning-fast cut in the air), twin (two swords at once; wear katana). When the script talks about a weapon, SHOW it like this. win: the id of the one who comes out on top. A fight scene gets extra seconds without speech, so write only 1–2 SHORT lines in it (a shout, one line from the narrator), and never describe the blows in words. Build up to it in the scene before, and show the consequence in the scene after. Otherwise moves and win are null.\n` : ''}  - The world acts on the characters by itself: a wave washes them away, a tornado lifts them up, a ufo beams them up, a blackhole pulls them in, a shark or dinosaur lunges at them. Use these in the scenes where it fits, and let the ${story ? 'lines' : 'narration'} react to it.
+  - show: 1–3 objects that appear in the scene, in the order they are mentioned. ALWAYS show the thing the sentence is about.
+    - thing: ${THING_IDS.join(' | ')}${custom ? ' | custom' : ''}
+    - word: ONE word copied exactly from this scene's narration – the object appears (or the event happens) when this word is spoken.
+    - effect: how it appears: auto, pop, drop, rise (grows out of the ground), build (assembles from pieces), fly. Or what happens to it ON the word (it is already there just before): explode, split (cut open to show the inside), spin, stop (spins and brakes hard), shake, grow, shrink, burn, freeze, launch, fallover, multiply. Use these events in at least every second scene – they are what makes the video fun.
+    - label: optional, 1–2 words shown on the object (a name or a number, e.g. "1,600 KM/H"), otherwise "".${
+      custom
+        ? '\n    - custom: null for the ready-made things. Is an important object missing from the list, use thing "custom" and build it from 4–25 simple parts: {"name", "parts": [{"shape": box|ball|cylinder|cone|ring|pyramid, "color": "#rrggbb", "size": [width, height, depth], "pos": [x, y, z] (centre, y up, ground is y = 0, front is +z), "rot": [x, y, z] in degrees, "glow": boolean}]}. The whole object is about 2 units tall. Make it recognizable.'
+        : ''
+    }`;
+
+const POLY_CAST_SHAPE = '"cast": [{"id": string, "name": string, "species": string, "outfit": string, "color": string, "hat": string, "costume": string, "heightCm": number | null, "build": string | null, "voiceStyle": string}]';
+const spoken = (story) => (story ? '"lines": [{"who": string, "text": string, "mood": string}]' : '"narration": string');
+const polyStageShape = (custom) => `"music": string | null, "stage": {"place": string, "time": string, "cast": string[], "mood": string, "action": string, "wear": string[] | null, "moves": string[] | null, "win": string | null, "show": [{"thing": string, "word": string, "effect": string, "label": string${custom ? ', "custom": object | null' : ''}}]}`;
+const polyCastList = (cast) => cast.map((c) => `- ${c.id}: ${c.name} (a ${c.look3d.species})`).join('\n');
+
+
 const LookSchema = z.object(Object.fromEntries(Object.entries(LOOK_OPTIONS).map(([k, v]) => [k, z.enum(v)])));
 const CastSchema = z.array(z.object({ id: z.string(), name: z.string(), role: z.enum(['narrator', 'character']), look: LookSchema }));
 const StageSchema = z.object({ cast: z.array(z.string()), mood: z.enum(MOODS), action: z.enum(ACTIONS), set: z.enum(SETS) });
@@ -45,6 +139,9 @@ const ToonScriptSchema = ScriptSchema.extend({
   cast: CastSchema,
   scenes: z.array(z.object({ narration: z.string(), imagePrompt: z.string(), onScreenText: z.string(), stage: StageSchema })),
 });
+
+const PolyScriptSchema = ScriptSchema.extend({ cast: z3Cast, scenes: z.array(z3Scene) });
+const StoryScriptSchema = ScriptSchema.extend({ cast: z3Cast, scenes: z.array(z3Story) });
 
 const LOOK_LINES = Object.entries(LOOK_OPTIONS)
   .map(([k, v]) => `    ${k}: ${v.join(' | ')}`)
@@ -101,8 +198,10 @@ export function lengthSpec(lengthId, format) {
   return L;
 }
 
-export function buildPrompts({ idea, categoryId, language, format, length, extra, animation }, { wordFactor = 1, free = false } = {}) {
+export function buildPrompts({ idea, categoryId, language, format, length, extra, animation, storytelling }, { wordFactor = 1, free = false } = {}) {
   const toon = animation === 'cartoon';
+  const poly = animation === 'lowpoly';
+  const story = isStory({ animation, storytelling });
   const cat = getCategory(categoryId);
   const lang = LANGUAGES.find((l) => l.id === language) || LANGUAGES[0];
   const fmt = FORMATS.find((f) => f.id === format) || FORMATS[0];
@@ -113,18 +212,19 @@ export function buildPrompts({ idea, categoryId, language, format, length, extra
   const perScene = Math.round(L.words / ((minS + maxS) / 2));
   const shorts = fmt.id === 'shorts';
 
-  const imageRule = toon
+  const imageRule = poly
+    ? ''
+    : toon
     ? TOON_IMAGE_RULE
     : `- imagePrompt: a vivid, concrete description of ONE image for an image generator: main subject, setting, action, lighting, mood and camera angle, 15–40 words. Never ask for text, letters, captions, logos or watermarks in the image. If a character appears in several scenes, repeat the same appearance details every time for consistency. ${shorts ? 'Compose for a tall vertical 9:16 frame.' : 'Compose for a wide 16:9 frame.'}`;
-  const system = `You are an expert scriptwriter for successful ${toon ? 'animated cartoon explainer' : 'faceless'} YouTube channels. You write narration that is read aloud by a text-to-speech voice ${toon ? 'while simple cartoon characters act it out' : 'over a sequence of AI-generated images'}. Your scripts hook the viewer in the first sentence, keep retention high with curiosity gaps, vivid concrete details and smooth transitions, and sound natural when spoken.
+  const system = `You are an expert scriptwriter for successful ${toon || poly ? 'animated cartoon explainer' : 'faceless'} YouTube channels. You write narration that is read aloud by a text-to-speech voice ${story ? 'and acted out by animated 3D characters with their own voices' : poly ? 'and acted out by an animated 3D host' : toon ? 'while simple cartoon characters act it out' : 'over a sequence of AI-generated images'}. Your scripts hook the viewer in the first sentence, keep retention high with curiosity gaps, vivid concrete details and smooth transitions, and sound natural when spoken.
 
 RULES
 - Write ALL narration, the title, description, tags and thumbnailText in ${lang.llm}. The creator may describe the idea or extra instructions in another language (for example Norwegian): understand them, but the whole video must be in ${lang.llm}.
-- Write every imagePrompt in English (image models understand English best).
-- Narration is pure spoken text: no stage directions, no emojis, no markdown, no speaker labels, no sound cues, no hashtags, no URLs.
+${poly ? '' : '- Write every imagePrompt in English (image models understand English best).\n'}- Narration is pure spoken text: no stage directions, no emojis, no markdown, no speaker labels, no sound cues, no hashtags, no URLs.
 - Avoid symbols and abbreviations that sound odd when read aloud; write them out (e.g. "percent", "kilometers").
 - Total narration length: about ${L.words} words (stay within ±10%).
-- Split the narration into ${minS}–${maxS} scenes. Each scene is 1–3 sentences (about ${perScene} words) that belong with ONE ${toon ? 'background' : 'image'}.
+- Split the narration into ${minS}–${maxS} scenes. Each scene is 1–3 sentences (about ${perScene} words) that belong ${poly ? 'together' : `with ONE ${toon ? 'background' : 'image'}`}.
 - Scene 1 is a powerful hook (a gripping question or a shocking statement). Never start with greetings like "Hello" or "Welcome back".
 - ${shorts ? 'This is a vertical YouTube Short under 60 seconds: fast pace, every sentence must earn its place, end with a punchy final line.' : 'End with a satisfying conclusion and one short, natural sentence inviting viewers to comment or subscribe.'}
 ${imageRule}
@@ -136,23 +236,25 @@ ${imageRule}
 - Facts must be accurate. Do not invent quotes, statistics or sources. Clearly separate speculation from fact.
 - Keep the content suitable for a general YouTube audience.
 
-${toon ? `${TOON_INTRO}\n${castRules(maxCast(spec, free))}\n${STAGE_RULES}\n\n` : ''}CATEGORY STYLE (${cat.name})
+${poly ? `${story ? STORY_INTRO : POLY_INTRO}\n${polyCastRules(story ? (free ? 3 : 4) : 2, story)}\n${polyStageRules(!free, story)}\n\n` : toon ? `${TOON_INTRO}\n${castRules(maxCast(spec, free))}\n${STAGE_RULES}\n\n` : ''}CATEGORY STYLE (${cat.name})
 ${cat.brief}
 
 Return ONLY a JSON object with this shape:
 ${
-  toon
-    ? `{"title": string, "description": string, "tags": string[], "thumbnailText": string, ${TOON_CAST_SHAPE}, "scenes": [{"narration": string, "imagePrompt": string, "onScreenText": string, ${TOON_STAGE_SHAPE}}]}`
+  poly
+    ? `{"title": string, "thumbnailText": string, ${POLY_CAST_SHAPE}, "scenes": [{${spoken(story)}, "onScreenText": string, ${polyStageShape(!free)}}], "description": string, "tags": string[]}`
+    : toon
+    ? `{"title": string, "thumbnailText": string, ${TOON_CAST_SHAPE}, "scenes": [{"narration": string, "imagePrompt": string, "onScreenText": string, ${TOON_STAGE_SHAPE}}], "description": string, "tags": string[]}`
     : '{"title": string, "description": string, "tags": string[], "thumbnailText": string, "scenes": [{"narration": string, "imagePrompt": string, "onScreenText": string}]}'
 }`;
 
   const user = `Video idea: ${idea}
 Category: ${cat.name}
-Format: ${shorts ? 'YouTube Shorts (vertical 9:16, under 60 seconds)' : `regular YouTube video (16:9), about ${Math.max(1, Math.round(L.words / 150))} minutes`}${toon ? ', animated 2D cartoon with talking characters' : ''}
+Format: ${shorts ? 'YouTube Shorts (vertical 9:16, under 60 seconds)' : `regular YouTube video (16:9), about ${Math.max(1, Math.round(L.words / 150))} minutes`}${story ? ', animated 3D low-poly story told through dialogue between the characters' : poly ? ', animated 3D low-poly video with a talking animal host' : toon ? ', animated 2D cartoon with talking characters' : ''}
 Narration language: ${lang.llm}
 Target: about ${L.words} words in ${minS}–${maxS} scenes.${extra ? `\nExtra instructions from the creator: ${extra}` : ''}`;
 
-  return { system, user, spec, cat, toon };
+  return { system, user, spec, cat, toon, poly, story };
 }
 
 // --------------------------------------------------------------- Claude
@@ -181,8 +283,8 @@ function claudeError(e) {
   return e;
 }
 
-async function claudeScript({ system, user, history, toon }, settings, ctx) {
-  return claudeCall({ system, user, history, schema: toon ? ToonScriptSchema : ScriptSchema, label: history ? 'Justerer lengden' : 'Skriver manus' }, settings, ctx);
+async function claudeScript({ system, user, history, toon, poly, story }, settings, ctx) {
+  return claudeCall({ system, user, history, schema: story ? StoryScriptSchema : poly ? PolyScriptSchema : toon ? ToonScriptSchema : ScriptSchema, label: history ? 'Justerer lengden' : 'Skriver manus' }, settings, ctx);
 }
 
 /** Ett strukturert kall til Claude. `schema` er et zod-skjema for svaret. */
@@ -216,12 +318,13 @@ async function claudeCall({ system, user, history, schema, label }, settings, ct
     const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
     out = parseJsonLoose(text);
   }
-  return out;
+  return fillNarration(out);
 }
 
 // --------------------------------------------------------------- Pollinations (gratis)
 
-async function pollinationsScript({ system, user, history }, settings, ctx) {
+async function pollinationsScript({ system, user, history, spec }, settings, ctx) {
+  const least = Math.max(3, (spec?.scenes?.[0] || 4) - 1);
   return pollinationsCall(
     {
       system,
@@ -229,7 +332,10 @@ async function pollinationsScript({ system, user, history }, settings, ctx) {
       history,
       label: history ? 'Justerer lengden' : 'Skriver manus',
       attempts: history ? 2 : 4,
-      validate: (p) => (p?.scenes?.length ? null : 'Manuset manglet scener'),
+      // Scenene kommer før beskrivelse og tagger i svaret. Blir svaret kuttet på slutten, beholdes de hele
+      // scenene når det er nok av dem – før ble hele manuset kastet, og videoen fikk den faste malen.
+      salvage: true,
+      validate: (p) => (!p?.scenes?.length ? 'Manuset manglet scener' : p.scenes.length < least ? `Manuset fikk bare ${p.scenes.length} scener` : null),
     },
     settings,
     ctx,
@@ -285,6 +391,7 @@ async function pollinationsCall({ system, user, history, label, attempts = 4, va
           if (parsed && !salvage) throw new Error('Svaret ble for langt og ble kuttet');
           truncated = Boolean(parsed);
         }
+        fillNarration(parsed);
         const problem = validate ? validate(parsed) : parsed ? null : 'Ugyldig JSON';
         if (problem) throw new Error(problem);
         if (truncated) parsed[TRUNCATED] = true;
@@ -491,6 +598,7 @@ function offlineScript({ idea, categoryId, language }) {
 const sid = () => `s${crypto.randomBytes(4).toString('hex')}`;
 
 function splitLong(scene, maxChars = 420) {
+  if (scene.dialogue) return splitDialogue(scene);
   if (scene.narration.length <= maxChars) return [scene];
   const sentences = scene.narration.match(/[^.!?…]+[.!?…]+["'”’)]*\s*|[^.!?…]+$/g) || [scene.narration];
   const parts = [];
@@ -512,7 +620,33 @@ function splitLong(scene, maxChars = 420) {
     onScreenText: i === 0 ? scene.onScreenText : '',
     chapter: i === 0 ? scene.chapter : '',
     ...(scene.stage && i > 0 ? { stage: continuedStage(scene.stage) } : {}),
+    // 3D: tingene hører til ordene i første del; resten velges ut fra teksten.
+    ...(scene.stage3d && i > 0 ? { stage3d: { place: scene.stage3d.place, cast: scene.stage3d.cast, mood: scene.stage3d.mood } } : {}),
   })).map(dropEmptyChapter);
+}
+
+/** Lange samtaler deles mellom to replikker, aldri midt i en. */
+function splitDialogue(scene, maxWords = 75) {
+  const parts = [[]];
+  let n = 0;
+  for (const l of scene.dialogue) {
+    const w = l.text.split(/\s+/).length;
+    if (n && n + w > maxWords) {
+      parts.push([]);
+      n = 0;
+    }
+    parts[parts.length - 1].push(l);
+    n += w;
+  }
+  return parts.map((dialogue, i) => dropEmptyChapter({
+    ...scene,
+    id: i === 0 ? scene.id : sid(),
+    dialogue,
+    narration: dialogue.map((l) => l.text).join(' '),
+    onScreenText: i === 0 ? scene.onScreenText : '',
+    chapter: i === 0 ? scene.chapter : '',
+    ...(scene.stage3d && i > 0 ? { stage3d: { place: scene.stage3d.place, ...(scene.stage3d.time ? { time: scene.stage3d.time } : {}), cast: scene.stage3d.cast, mood: scene.stage3d.mood } } : {}),
+  }));
 }
 
 // Handlinger som fortsetter når en lang scene deles (de andre – inngang, vinking osv. – skjer bare én gang).
@@ -547,11 +681,19 @@ function fallbackTags(title, description, idea) {
 }
 
 export function normalizeScript(raw, { idea, animation, categoryId }) {
-  const r = raw && typeof raw === 'object' ? raw : {};
+  const r = fillNarration(raw && typeof raw === 'object' ? raw : {});
   const str = (v, max = 5000) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
   const input = Array.isArray(r.scenes) ? r.scenes : [];
   // Tegnefilm: figurene og regien (ukjente figurer i regien fjernes; manglende regi fylles ut automatisk ved visning).
   const toon = animation === 'cartoon';
+  const poly = animation === 'lowpoly';
+  let cast3d = poly ? normalizeCast3d(r.cast) : [];
+  if (poly && !cast3d.length) cast3d = defaultCast3d(categoryId);
+  // Figurene kles ut som det videoen handler om, også når AI-en ikke har valgt kostyme.
+  if (poly && cast3d.every((c) => c.look3d.costume === 'none')) {
+    const costume = costumeFor(`${r.title || ''} ${r.title || ''} ${idea || ''} ${input.map((s) => s?.narration || '').join(' ')}`);
+    if (costume !== 'none') cast3d = cast3d.map((c) => ({ ...c, look3d: { ...c.look3d, costume } }));
+  }
   let cast = toon ? normalizeCast(r.cast) : [];
   if (toon && !cast.length) cast = defaultCast(categoryId);
   let scenes = [];
@@ -564,9 +706,21 @@ export function normalizeScript(raw, { idea, animation, categoryId }) {
       imagePrompt: str(s?.imagePrompt || s?.image_prompt || s?.visual, 600),
       onScreenText: str(s?.onScreenText || s?.on_screen_text, 60),
       chapter: str(s?.chapter, 80) || carry,
+      ...(CUES[s?.music] ? { music: s.music } : {}),
     };
     const stage = toon ? cleanStage(s?.stage, cast) : null;
     if (stage) x.stage = stage;
+    // I en historie betyr «ingen ting» nettopp det: samtalen bærer scenen.
+    const bare = poly && Array.isArray(s?.lines) && Array.isArray(s?.stage?.show) && !s.stage.show.length;
+    const stage3d = poly ? cleanStage3d(bare ? { ...s.stage, none: true } : s?.stage, cast3d) : null;
+    if (stage3d) x.stage3d = stage3d;
+    const dialogue = poly ? cleanDialogue(s?.lines || s?.dialogue, cast3d, cleanForSpeech) : null;
+    // En kamp trenger tid uten tale.
+    if (stage3d?.action === 'fight' && stage3d.cast?.length > 1) x.hold = Math.min(6, 1.5 + (stage3d.moves || ['slash', 'lock']).reduce((a, m) => a + ({ charge: 3.2, onestrike: 4.6, stare: 3.6, lock: 2, circle: 1 }[m] || 1.2), 0) * 0.6);
+    if (dialogue) {
+      x.dialogue = dialogue;
+      x.narration = dialogue.map((l) => l.text).join(' ');
+    }
     if (x.narration.length > 1) {
       carry = '';
       scenes.push(dropEmptyChapter(x));
@@ -588,6 +742,7 @@ export function normalizeScript(raw, { idea, animation, categoryId }) {
     tags,
     thumbnailText: str(r.thumbnailText || r.thumbnail_text, 40) || title.split(/\s+/).slice(0, 3).join(' '),
     ...(toon ? { cast } : {}),
+    ...(poly ? { cast3d } : {}),
     scenes,
   };
 }
@@ -675,7 +830,9 @@ export async function generateScript(opts, settings, ctx, hooks = {}) {
   const order = [];
   if (claudeEnabled(settings)) order.push('claude');
   if (pref !== 'offline') order.push('pollinations');
-  order.push('offline');
+  // Den faste malen brukes bare når brukeren har valgt den selv. Svarer ingen AI, stopper jobben med en
+  // forklaring – en hel video av malen blir bare tomprat.
+  if (pref === 'offline') order.push('offline');
   let lastErr;
   for (const provider of order) {
     try {
@@ -703,7 +860,8 @@ export async function generateScript(opts, settings, ctx, hooks = {}) {
       ctx?.log(`Manus med ${provider} feilet: ${e.message}`);
     }
   }
-  throw lastErr || new Error('Kunne ikke lage manus');
+  const key = settings.pollinationsKey ? '' : ' En gratis nøkkel fra enter.pollinations.ai (lim den inn under Innstillinger) gjør den mer pålitelig.';
+  throw new Error(`Ingen tekst-AI klarte å skrive manuset, så jeg stoppet i stedet for å lage en video av den faste malen. Prøv igjen om litt, eller koble til Claude under Innstillinger → Manus.${key} (Siste feil: ${lastErr?.message || 'ukjent'})`);
 }
 
 // --------------------------------------------------------------- lange videoer (kapittel for kapittel)
@@ -740,6 +898,9 @@ const ChapterSchema = z.object({
     }),
   ),
 });
+const PolyOutlineSchema = OutlineSchema.extend({ cast: z3Cast });
+const PolyChapterSchema = z.object({ scenes: z.array(z3Scene) });
+const StoryChapterSchema = z.object({ scenes: z.array(z3Story) });
 const ToonChapterSchema = z.object({
   scenes: z.array(z.object({ narration: z.string(), imagePrompt: z.string(), onScreenText: z.string(), stage: StageSchema })),
 });
@@ -752,6 +913,7 @@ const partWordsFor = (prov, toon) => (prov === 'claude' ? 4000 : Math.round((FRE
 
 function outlinePrompts(opts, plan, cat, lang, { free = false } = {}) {
   const toon = isToon(opts);
+  const poly = isPoly(opts);
   const n = plan.chapters;
   const per = Math.round(plan.words / n);
   const what = plan.long ? 'long-form faceless YouTube documentaries' : 'faceless YouTube videos';
@@ -774,12 +936,12 @@ RULES
 - thumbnailText: 2–4 punchy words for the thumbnail.
 - Facts must be accurate. Do not invent quotes, statistics or sources. Clearly separate speculation from fact.
 - Keep the content suitable for a general YouTube audience.
-${toon ? `\n${TOON_INTRO}\n${castRules(maxCast(plan, free))}\n` : ''}
+${poly ? `\n${isStory(opts) ? STORY_INTRO : POLY_INTRO}\n${polyCastRules(isStory(opts) ? 5 : 3, isStory(opts))}\n` : toon ? `\n${TOON_INTRO}\n${castRules(maxCast(plan, free))}\n` : ''}
 CATEGORY STYLE (${cat.name})
 ${cat.brief}
 
 Return ONLY a JSON object with this shape:
-{"title": string, "description": string, "tags": string[], "thumbnailText": string, "visualNotes": string, ${toon ? `${TOON_CAST_SHAPE}, ` : ''}"chapters": [{"title": string, "summary": string}]}`;
+{"title": string, "description": string, "tags": string[], "thumbnailText": string, "visualNotes": string, ${poly ? `${POLY_CAST_SHAPE}, ` : toon ? `${TOON_CAST_SHAPE}, ` : ''}"chapters": [{"title": string, "summary": string}]}`;
 
   const user = `Video idea: ${opts.idea}
 Category: ${cat.name}
@@ -793,8 +955,10 @@ Chapters: exactly ${n}${opts.extra ? `\nExtra instructions from the creator: ${o
  * Prompt for ett kapittel – eller én del av et kapittel når det skrives i flere svar.
  * part: { no, total, soFar } – delnummer (fra 0), antatt antall deler og teksten som er skrevet så langt.
  */
-function chapterPrompts(opts, plan, cat, lang, outline, i, target, prevTail, part = { no: 0, total: 1, soFar: '' }) {
+function chapterPrompts(opts, plan, cat, lang, outline, i, target, prevTail, part = { no: 0, total: 1, soFar: '' }, custom = true) {
   const toon = isToon(opts);
+  const poly = isPoly(opts);
+  const story = isStory(opts);
   const n = outline.chapters.length;
   const ch = outline.chapters[i];
   const first = i === 0;
@@ -832,7 +996,9 @@ RULES
 - ${start}
 - ${end}
 ${
-    toon
+    poly
+      ? `${story ? STORY_INTRO : POLY_INTRO}\n${polyStageRules(custom, story)}\n  - Use ONLY the ids from the CAST list.`
+      : toon
       ? `${TOON_IMAGE_RULE}\n${STAGE_RULES}\n  - Use ONLY the ids from the CAST list.`
       : '- imagePrompt: a vivid, concrete description of ONE image for an image generator: main subject, setting, action, lighting, mood and camera angle, 15–40 words. Never ask for text, letters, captions, logos or watermarks in the image. If a character appears in several scenes, repeat the same appearance details every time. Compose for a wide 16:9 frame.'
   }
@@ -844,7 +1010,7 @@ CATEGORY STYLE (${cat.name})
 ${cat.brief}
 
 Return ONLY a JSON object with this shape:
-{"scenes": [{"narration": string, "imagePrompt": string, "onScreenText": string${toon ? `, ${TOON_STAGE_SHAPE}` : ''}}]}`;
+{"scenes": [{${spoken(story)}, ${poly ? '' : '"imagePrompt": string, '}"onScreenText": string${poly ? `, ${polyStageShape(custom)}` : toon ? `, ${TOON_STAGE_SHAPE}` : ''}}]}`;
 
   const planText = outline.chapters.map((c, k) => `${k + 1}. ${c.title}${c.summary ? ` – ${c.summary}` : ''}`).join('\n');
   const context =
@@ -859,14 +1025,14 @@ Narration language: ${lang.llm}${opts.extra ? `\nExtra instructions from the cre
 
 CHAPTER PLAN (${n} chapters)
 ${planText}
-${outline.visualNotes ? `\nVISUAL NOTES (keep the images consistent)\n${outline.visualNotes}\n` : ''}${toon && outline.cast?.length ? `\nCAST (use these ids in stage.cast; the first one is the narrator host)\n${castList(outline.cast)}\n` : ''}${context}
+${outline.visualNotes ? `\nVISUAL NOTES (keep the images consistent)\n${outline.visualNotes}\n` : ''}${(toon || poly) && outline.cast?.length ? `\nCAST (use these ids in stage.cast${story ? ' and as "who" in the lines' : '; the first one is the narrator host'})\n${poly ? polyCastList(outline.cast) : castList(outline.cast)}\n` : ''}${context}
 Now write ${multi ? `part ${part.no + 1} of ${part.total} of ` : ''}chapter ${i + 1} of ${n}: "${ch.title}".
 What this chapter covers: ${ch.summary || ch.title}
 Target: about ${target} words of narration in ${minS}–${maxS} scenes.`;
   return { system, user, minS, maxS };
 }
 
-function cleanOutline(o, spec) {
+function cleanOutline(o, spec, poly = false) {
   const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
   const chapters = (Array.isArray(o?.chapters) ? o.chapters : [])
     .map((c) => ({
@@ -884,12 +1050,13 @@ function cleanOutline(o, spec) {
     tags: Array.isArray(o?.tags) ? o.tags : typeof o?.tags === 'string' ? o.tags.split(',') : [],
     thumbnailText: str(o?.thumbnailText || o?.thumbnail_text, 40),
     visualNotes: str(typeof o?.visualNotes === 'string' ? o.visualNotes : JSON.stringify(o?.visualNotes || ''), 1500).replace(/^""$/, ''),
-    ...(Array.isArray(o?.cast) ? { cast: normalizeCast(o.cast) } : {}),
+    ...(Array.isArray(o?.cast) ? { cast: poly ? normalizeCast3d(o.cast) : normalizeCast(o.cast) } : {}),
     chapters,
   };
 }
 
 function cleanChapterScenes(raw) {
+  fillNarration(raw);
   const list = Array.isArray(raw?.scenes) ? raw.scenes : [];
   return list
     .filter((s) => s && typeof s.narration === 'string' && cleanForSpeech(s.narration).length > 1)
@@ -898,6 +1065,7 @@ function cleanChapterScenes(raw) {
       imagePrompt: typeof s.imagePrompt === 'string' ? s.imagePrompt : typeof s.image_prompt === 'string' ? s.image_prompt : '',
       onScreenText: typeof s.onScreenText === 'string' ? s.onScreenText : '',
       ...(s.stage && typeof s.stage === 'object' ? { stage: s.stage } : {}),
+      ...(Array.isArray(s.lines) && s.lines.length ? { lines: s.lines } : {}),
     }));
 }
 
@@ -913,6 +1081,7 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
   const cat = getCategory(opts.categoryId);
   const lang = LANGUAGES.find((l) => l.id === opts.language) || LANGUAGES[0];
   const toon = isToon(opts);
+  const poly = isPoly(opts);
   const providers = [];
   if (only) providers.push(only);
   else {
@@ -953,12 +1122,12 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
   if (!d) {
     const planLabel = spec.long ? 'Planlegger kapitlene' : 'Planlegger manuset';
     const pr = outlinePrompts(opts, plan, cat, lang, { free: providers[0] !== 'claude' });
-    const validate = (o) => (cleanOutline(o, plan).chapters.length >= Math.min(3, plan.chapters) ? null : 'Planen manglet kapitler');
+    const validate = (o) => (cleanOutline(o, plan, poly).chapters.length >= Math.min(3, plan.chapters) ? null : 'Planen manglet kapitler');
     const planDetail = spec.long ? `${plan.chapters} kapitler` : '';
     ctx?.progress(0.01, `${planLabel} …`, planDetail);
-    const outlineSchema = toon ? ToonOutlineSchema : OutlineSchema;
+    const outlineSchema = poly ? PolyOutlineSchema : toon ? ToonOutlineSchema : OutlineSchema;
     const first = await call({ ...pr, schema: outlineSchema, validate, label: planLabel, detail: planDetail });
-    let outline = cleanOutline(first.out, plan);
+    let outline = cleanOutline(first.out, plan, poly);
     const want = plan.chapters;
     // Ble svaret kuttet (gratis AI), bes det om resten av kapitlene i planen.
     let res = first;
@@ -977,7 +1146,7 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
           ...pr,
           history,
           schema: ChapterListSchema,
-          validate: (o) => (cleanOutline(o, plan).chapters.length ? null : 'Planen manglet kapitler'),
+          validate: (o) => (cleanOutline(o, plan, poly).chapters.length ? null : 'Planen manglet kapitler'),
           label: `${planLabel} (resten)`,
         });
       } catch (e) {
@@ -998,7 +1167,7 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
       ];
       try {
         const again = await call({ ...pr, history, schema: outlineSchema, validate, label: `${planLabel} (justerer)` });
-        const o2 = cleanOutline(again.out, plan);
+        const o2 = cleanOutline(again.out, plan, poly);
         if (o2.chapters.length > outline.chapters.length) outline = { ...o2, cast: o2.cast?.length ? o2.cast : outline.cast };
       } catch (e) {
         if (e?.cancelled) throw e;
@@ -1008,6 +1177,7 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
     if (!outline.title) outline.title = String(opts.idea).slice(0, 100);
     // Tegnefilm uten figurer fra AI-en: kategoriens programleder.
     if (toon && !outline.cast?.length) outline.cast = defaultCast(opts.categoryId);
+    if (poly && !outline.cast?.length) outline.cast = defaultCast3d(opts.categoryId);
     d = { outline, chapters: [], provider: first.prov };
     saveDraft(d);
     ctx?.log(
@@ -1022,9 +1192,10 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
   // 2) Kapitlene, ett om gangen – med gratis AI i flere deler
   const outline = d.outline;
   if (toon && !outline.cast?.length) outline.cast = defaultCast(opts.categoryId);
+  if (poly && !outline.cast?.length) outline.cast = defaultCast3d(opts.categoryId);
   const n = outline.chapters.length;
   const base = spec.words / n;
-  const chapterSchema = toon ? ToonChapterSchema : ChapterSchema;
+  const chapterSchema = isStory(opts) ? StoryChapterSchema : poly ? PolyChapterSchema : toon ? ToonChapterSchema : ChapterSchema;
   const words = (scenes) => scenes.reduce((a, s) => a + String(s.narration || '').split(/\s+/).filter(Boolean).length, 0);
   const validate = (o) => (cleanChapterScenes(o).length >= 1 ? null : 'Kapittelet manglet scener');
   for (let i = d.chapters.length; i < n; i++) {
@@ -1042,19 +1213,19 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
     let ended = false;
     let firstWhole = false; // hele kapitlet kom i ett svar
     let lastPr = null;
-    const maxParts = parts + Math.ceil(target / partWordsFor('pollinations', toon)) + 3;
+    const maxParts = parts + Math.ceil(target / partWordsFor('pollinations', toon || poly)) + 3;
     while (!ended && parts < maxParts) {
       ctx?.check?.();
       const have = words(scenes);
       const left = Math.max(0, target - have);
-      const per = partWordsFor(providers[0], toon);
+      const per = partWordsFor(providers[0], toon || poly);
       const remaining = Math.max(1, Math.ceil(left / per));
       // Minst ca. 100 ord, så den siste delen alltid kan avslutte kapitlet ordentlig.
       const partWords = Math.max(100, Math.round(left / remaining / 5) * 5);
       const part = { no: parts, total: parts + remaining, soFar: parts ? scenes.map((s) => s.narration).join(' ') : '' };
       const detail = `«${ch.title}» · ca. ${target} ord${part.total > 1 ? ` · del ${part.no + 1} av ${part.total}` : ''}`;
       ctx?.progress(0.04 + 0.96 * ((i + Math.min(0.95, have / Math.max(1, target))) / n), `Skriver ${name} …`, detail);
-      const pr = chapterPrompts(opts, plan, cat, lang, outline, i, partWords, prevTail, part);
+      const pr = chapterPrompts(opts, plan, cat, lang, outline, i, partWords, prevTail, part, providers[0] === 'claude');
       lastPr = pr;
       const label = `Skriver ${name}${part.total > 1 ? ` (del ${part.no + 1} av ${part.total})` : ''}`;
       const res = await call({ ...pr, schema: chapterSchema, validate, label, detail });
@@ -1105,7 +1276,7 @@ async function generateLongScript(opts, settings, ctx, { draft = null, saveDraft
   const scenes = [];
   for (const c of d.chapters) c.scenes.forEach((s, k) => scenes.push(k === 0 && spec.long ? { ...s, chapter: c.title } : s));
   return {
-    raw: { title: outline.title, description: outline.description, tags: outline.tags, thumbnailText: outline.thumbnailText, ...(toon ? { cast: outline.cast } : {}), scenes },
+    raw: { title: outline.title, description: outline.description, tags: outline.tags, thumbnailText: outline.thumbnailText, ...(toon || poly ? { cast: outline.cast } : {}), scenes },
     provider: d.provider || 'pollinations',
   };
 }
@@ -1147,6 +1318,8 @@ export function soundPrompt({ title, categoryName, cartoon }, items, prevAmbienc
   const lines = items.map(({ n, s }) => {
     const parts = [`${n}. Narration: "${String(s.narration).replace(/\s+/g, ' ').slice(0, 420)}"`];
     if (s.imagePrompt) parts.push(`Shown: ${String(s.imagePrompt).replace(/\s+/g, ' ').slice(0, 160)}`);
+    if (s.stage3d?.place) parts.push(`Place: ${s.stage3d.place}`);
+    if (s.stage3d?.show?.length) parts.push(`Objects shown: ${s.stage3d.show.map((x) => `${x.thing}${x.effect ? ` (${x.effect})` : ''}`).join(', ')}`);
     if (cartoon && s.stage?.action) parts.push(`Character action: ${s.stage.action}`);
     if (cartoon && s.stage?.set && s.stage.set !== 'none') parts.push(`Object in the scene: ${s.stage.set === 'campfire' ? 'a burning campfire' : s.stage.set}`);
     return parts.join(' | ');
