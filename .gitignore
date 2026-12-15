@@ -1,0 +1,12 @@
+node_modules/
+data/
+tmp/
+gpu/.venv/
+gpu/models/
+gpu/selftest-*.jpg
+gpu/soundtest*.wav
+gpu/hirestest-*.jpg
+*.part.mp4
+*.tmp.wav
+.env
+__pycache__/

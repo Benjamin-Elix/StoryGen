@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="no">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StoryGen Studio</title>
+    <meta name="description" content="Skriv en idé – få en ferdig animert YouTube-video med stemme og undertekster." />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%238b5cf6'/%3E%3Cstop offset='.55' stop-color='%23ec4899'/%3E%3Cstop offset='1' stop-color='%23f59e0b'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M25 19v26l21-13z' fill='white'/%3E%3C/svg%3E"
+    />
+    <link rel="preload" href="/fonts/Inter-400.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/Inter-800.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="stylesheet" href="/css/app.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a href="/" class="logo" data-link>
+        <span class="logo-mark"
+          ><svg viewBox="0 0 24 24" fill="white" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg
+        ></span>
+        <span>StoryGen <span class="studio">Studio</span></span>
+      </a>
+      <nav class="nav" aria-label="Hovedmeny">
+        <a href="/" data-link data-nav="create">✨ Ny video</a>
+        <a href="/library" data-link data-nav="library">🎬 Mine videoer</a>
+        <a href="/settings" data-link data-nav="settings">⚙️ Innstillinger</a>
+        <a href="/veiledning" data-link data-nav="guide">📖 Veiledning</a>
+      </nav>
+      <div class="status-pills" id="status-pills"></div>
+    </header>
+    <main id="app">
+      <div class="empty-state"><span class="spinner"></span> Laster StoryGen …</div>
+    </main>
+    <footer class="foot">StoryGen Studio · kjører lokalt på maskinen din · musikk og grafikk lages av appen selv</footer>
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>

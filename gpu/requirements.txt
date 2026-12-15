@@ -1,0 +1,11 @@
+# PyTorch installeres separat med CUDA (se install-gpu.bat):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+diffusers==0.43.0
+transformers==5.27.0
+accelerate==1.16.0
+safetensors==0.8.0
+pillow==13.0.0
+huggingface_hub==2.6.0
+# Lyd-AI-en (MOSS-SoundEffect, koden ligger i gpu/moss_soundeffect_v2):
+einops==0.8.2
+ftfy==6.3.1
